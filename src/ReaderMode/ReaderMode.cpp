@@ -77,6 +77,14 @@ void ReaderMode::set_active(bool a) {
             // *stops* at is the first non-transition downstream.
             if (current_is_transition()) enter_transition_phase_for_current();
         }
+        // Perf: skins are captured at full view resolution; the first time each
+        // button appears mid-read, Skia uploads a multi-MB texture — a visible hitch
+        // on navigation. Build every skin's downscaled draw cache now, up front, so
+        // the mode switch (not each page turn) absorbs the one-time cost.
+        if (auto& nodes = world.wpGraph.get_nodes()) {
+            for (auto& info : *nodes)
+                if (info.obj->has_skin()) info.obj->get_button_skin();
+        }
     } else {
         // AUDIO.md §5 — author mode is unconditionally silent. Clear
         // any pending deferred audio-rule application so toggling
@@ -414,8 +422,10 @@ class BranchChoiceElement : public GUIStuff::Element {
             float side = BRANCH_BUTTON_SIDE;
             bool customPos = false;
             Vector2f normPos{0.5f, 0.88f};
-            const auto skinId = w->readerMode.resolve_skin_source_waypoint(target);
-            if (auto wpRef = w->netObjMan.get_obj_temporary_ref_from_id<Waypoint>(skinId)) {
+            // Resolve the skin-source stop ONCE here and stash it; clay_draw reuses it
+            // instead of walking the edge graph a second time in the same frame.
+            skinSourceId = w->readerMode.resolve_skin_source_waypoint(target);
+            if (auto wpRef = w->netObjMan.get_obj_temporary_ref_from_id<Waypoint>(skinSourceId)) {
                 side = BRANCH_BUTTON_SIDE * wpRef->get_button_scale();
                 customPos = wpRef->get_button_pos_custom();
                 normPos = wpRef->get_button_pos();
@@ -457,15 +467,15 @@ class BranchChoiceElement : public GUIStuff::Element {
 
             // The button navigates to targetId, but wears the skin of the next STOP it
             // lands on (transition nodes auto-advance and carry no skin of their own).
-            const auto skinId = world->readerMode.resolve_skin_source_waypoint(targetId);
-            auto wpRef = world->netObjMan.get_obj_temporary_ref_from_id<Waypoint>(skinId);
+            // skinSourceId was resolved in layout() this frame — reuse it.
+            auto wpRef = world->netObjMan.get_obj_temporary_ref_from_id<Waypoint>(skinSourceId);
             const bool hasSkin = wpRef && wpRef->has_skin();
 
             // Hover/held visual feedback — outline brightens.
             const bool active = mouseHovering;
 
             if (hasSkin) {
-                sk_sp<SkImage> img = wpRef->get_skin();
+                sk_sp<SkImage> img = wpRef->get_button_skin();  // downscaled draw cache
                 const float imgW = static_cast<float>(img->width());
                 const float imgH = static_cast<float>(img->height());
                 const float scale = std::min((rect.width() - 4.0f) / imgW, (rect.height() - 4.0f) / imgH);
@@ -541,6 +551,7 @@ class BranchChoiceElement : public GUIStuff::Element {
     private:
         World* world = nullptr;
         NetworkingObjects::NetObjID targetId{};
+        NetworkingObjects::NetObjID skinSourceId{};  // resolved in layout(), reused in clay_draw()
         std::optional<std::string> label;
 };
 

@@ -85,8 +85,20 @@ class Waypoint {
         // single-user anyway).
         bool has_skin() const             { return skin != nullptr; }
         sk_sp<SkImage> get_skin() const   { return skin; }
-        void set_skin(sk_sp<SkImage> img) { skin = std::move(img); }
-        void clear_skin()                 { skin.reset(); }
+        void set_skin(sk_sp<SkImage> img) { skin = std::move(img); buttonSkinCache.reset(); }
+        void clear_skin()                 { skin.reset(); buttonSkinCache.reset(); }
+
+        // Skins are captured at full view resolution (ButtonSelectTool renders the
+        // source frame's whole windowSize), so the stored SkImage can be multi-MB.
+        // Nav buttons draw it at ~140px; uploading the full raster to the GPU on the
+        // first frame each button appears was a visible hitch on navigation. This
+        // returns a lazily-built, downscaled copy (longest side <= BUTTON_SKIN_MAX_PX)
+        // for all on-screen button drawing — reader overlay, author preview, tree
+        // thumbnail — bounding the GPU upload and killing per-frame oversampling.
+        // Rebuilt only when the source skin changes (keyed on its uniqueID). Returns
+        // the original when it's already small enough, and null when there's no skin.
+        static constexpr int BUTTON_SKIN_MAX_PX = 1024;
+        sk_sp<SkImage> get_button_skin() const;
 
         // WAYPOINT_BUTTON_TRANSFORM.md — per-waypoint reader-mode nav-button placement,
         // bundled with the skin (a button takes the skin AND transform of the next-stop
@@ -223,6 +235,10 @@ class Waypoint {
         CoordSpaceHelper coords;
         Vector<int32_t, 2> windowSize{0, 0};
         sk_sp<SkImage> skin;
+        // Downscaled draw cache for nav buttons (see get_button_skin). Mutable: it's a
+        // pure derived cache of `skin`, rebuilt on demand, so const draw paths can fill it.
+        mutable sk_sp<SkImage> buttonSkinCache;
+        mutable uint32_t buttonSkinCacheSrcId = 0;
         // WAYPOINT_BUTTON_TRANSFORM.md — nav-button placement (see accessors above).
         Vector2f buttonPos{0.5f, 0.88f};   // normalised screen position of the button centre
         bool     buttonPosCustom = false;  // false → default row; true → absolute placement

@@ -148,7 +148,7 @@ void WaypointTool::draw(SkCanvas* canvas, const DrawData& drawData) {
                               wpRef->get_button_pos().y() * vp.y() };
             const SkRect box = SkRect::MakeXYWH(c.x() - side * 0.5f, c.y() - side * 0.5f, side, side);
 
-            sk_sp<SkImage> img = wpRef->get_skin();
+            sk_sp<SkImage> img = wpRef->get_button_skin();  // downscaled draw cache
             if (img) {
                 const float iw = static_cast<float>(img->width());
                 const float ih = static_cast<float>(img->height());

@@ -10,10 +10,18 @@
 
 #include <include/codec/SkCodec.h>
 #include <include/codec/SkPngDecoder.h>
+#include <include/core/SkCanvas.h>
 #include <include/core/SkData.h>
+#include <include/core/SkImageInfo.h>
 #include <include/core/SkPixmap.h>
+#include <include/core/SkRect.h>
+#include <include/core/SkSamplingOptions.h>
 #include <include/core/SkStream.h>
+#include <include/core/SkSurface.h>
 #include <include/encode/SkPngEncoder.h>
+
+#include <algorithm>
+#include <cmath>
 
 using namespace NetworkingObjects;
 
@@ -84,6 +92,47 @@ sk_sp<SkImage> decode_skin_png(const std::vector<uint8_t>& bytes) {
     return img;
 }
 }  // namespace
+
+sk_sp<SkImage> Waypoint::get_button_skin() const {
+    if (!skin) {
+        buttonSkinCache.reset();
+        buttonSkinCacheSrcId = 0;
+        return nullptr;
+    }
+    const uint32_t srcId = skin->uniqueID();
+    if (buttonSkinCache && buttonSkinCacheSrcId == srcId) return buttonSkinCache;
+
+    const int w = skin->width();
+    const int h = skin->height();
+    const int longest = std::max(w, h);
+
+    if (longest <= BUTTON_SKIN_MAX_PX) {
+        // Already button-sized: keep a raster copy so every button-skin draw goes
+        // through the same CPU-image upload path, and we stop re-checking the size.
+        buttonSkinCache = skin->makeRasterImage(nullptr);
+        if (!buttonSkinCache) buttonSkinCache = skin;
+        buttonSkinCacheSrcId = srcId;
+        return buttonSkinCache;
+    }
+
+    const float scale = static_cast<float>(BUTTON_SKIN_MAX_PX) / static_cast<float>(longest);
+    const int dw = std::max(1, static_cast<int>(std::lround(w * scale)));
+    const int dh = std::max(1, static_cast<int>(std::lround(h * scale)));
+    SkImageInfo info = SkImageInfo::Make(dw, dh, kRGBA_8888_SkColorType, kPremul_SkAlphaType);
+    sk_sp<SkSurface> surf = SkSurfaces::Raster(info);
+    if (!surf) return skin;  // allocation failed — fall back to the full-res image
+    SkCanvas* c = surf->getCanvas();
+    c->clear(SK_ColorTRANSPARENT);
+    // Mipmapped reduction for a clean downscale on large reductions (up to ~4K → 1024).
+    c->drawImageRect(skin.get(),
+                     SkRect::MakeWH(static_cast<float>(dw), static_cast<float>(dh)),
+                     SkSamplingOptions(SkFilterMode::kLinear, SkMipmapMode::kLinear));
+    sk_sp<SkImage> snap = surf->makeImageSnapshot();
+    buttonSkinCache = snap ? snap->makeRasterImage(nullptr) : nullptr;
+    if (!buttonSkinCache) buttonSkinCache = snap ? snap : skin;
+    buttonSkinCacheSrcId = srcId;
+    return buttonSkinCache;
+}
 
 void Waypoint::save_file(cereal::PortableBinaryOutputArchive& a) const {
     a(label, coords, windowSize);

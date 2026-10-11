@@ -211,7 +211,7 @@ class TreeViewGraphElement : public GUIStuff::Element {
                     // (fit-contain inside the node footprint). No rect, no
                     // label. A selection highlight outline still draws so
                     // the user knows which is selected.
-                    sk_sp<SkImage> img = wpRef->get_skin();
+                    sk_sp<SkImage> img = wpRef->get_button_skin();  // downscaled draw cache
                     const float imgW = static_cast<float>(img->width());
                     const float imgH = static_cast<float>(img->height());
                     const float scale = std::min(NODE_W / imgW, NODE_H / imgH);
