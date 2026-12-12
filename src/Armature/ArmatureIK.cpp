@@ -71,6 +71,64 @@ Eigen::Quaternionf reflect_z(const Eigen::Quaternionf& q) {
     return Eigen::Quaternionf(q.w(), -q.x(), -q.y(), q.z());
 }
 
+// World rotations that put a limb's upper bone along `upDir` and its lower bone
+// along `loDir` with the elbow/knee acting as a true hinge about world axis
+// `hingeDir` (unit, square to both; turning about it by a positive angle carries
+// upDir onto loDir). Shared by the IK solve and the position retarget.
+void limb_rotations(const ArmatureModel& model, const Chain& chain,
+                    const Eigen::Vector3f& upDir, const Eigen::Vector3f& hingeDir,
+                    const Eigen::Vector3f& loDir,
+                    Eigen::Quaternionf& rootWorld, Eigen::Quaternionf& midWorld) {
+    // The same things at rest, in rig space: bone directions and the hinge axis.
+    const Eigen::Vector3f rr = model.joint_rest_world_pos(chain.root);
+    const Eigen::Vector3f rm = model.joint_rest_world_pos(chain.mid);
+    const Eigen::Vector3f re = model.joint_rest_world_pos(chain.end);
+    const Eigen::Vector3f eU = (rm - rr).normalized();
+    const Eigen::Vector3f eL = (re - rm).normalized();
+    Eigen::Vector3f h = eU.cross(flex_direction(chain));
+    if (h.norm() < 1e-4f) h = any_perpendicular(eU);
+    h.normalize();
+
+    // The upper bone's rotation from rest is fixed by two demands: its direction
+    // lands on upDir, and its hinge axis lands on hingeDir. That is what twists
+    // the upper arm/thigh so the elbow/knee folds the way it anatomically can.
+    Eigen::Matrix3f from, to;
+    from.col(0) = eU;   from.col(1) = h;        from.col(2) = eU.cross(h);
+    to.col(0) = upDir;  to.col(1) = hingeDir;   to.col(2) = upDir.cross(hingeDir);
+    const Eigen::Quaternionf dRoot =
+        Eigen::Quaternionf(Eigen::Matrix3f(to * from.transpose())).normalized();
+
+    // The mid joint then only flexes about the hinge: the angle that carries the
+    // rest lower-bone direction onto the wanted one, as seen from the upper bone.
+    const Eigen::Vector3f lLocal = dRoot.conjugate() * loDir;
+    const Eigen::Vector3f eLp = eL - h * eL.dot(h);
+    const Eigen::Vector3f lp = lLocal - h * lLocal.dot(h);
+    const float flex = std::clamp(std::atan2(h.dot(eLp.cross(lp)), eLp.dot(lp)), 0.0f, MAX_FLEX_RAD);
+
+    rootWorld = dRoot * model.joint_rest_world_rotation(chain.root);
+    midWorld = dRoot * Eigen::Quaternionf(Eigen::AngleAxisf(flex, h)) *
+               model.joint_rest_world_rotation(chain.mid);
+}
+
+// Rotation whose columns are a right-handed frame built from a lateral axis
+// (figure's left→right, +Z at rest) and an up hint (+Y at rest); forward (+X at
+// rest) follows. Because the rest frame is the identity, this IS the rotation
+// from rest. Returns false if the two are too close to parallel.
+bool body_frame(const Eigen::Vector3f& lateral, const Eigen::Vector3f& upHint,
+                Eigen::Quaternionf& out) {
+    if (lateral.norm() < 1e-6f) return false;
+    const Eigen::Vector3f z = lateral.normalized();
+    Eigen::Vector3f y = upHint - z * upHint.dot(z);
+    if (y.norm() < 1e-4f) return false;
+    y.normalize();
+    Eigen::Matrix3f m;
+    m.col(0) = y.cross(z);
+    m.col(1) = y;
+    m.col(2) = z;
+    out = Eigen::Quaternionf(m).normalized();
+    return true;
+}
+
 }  // namespace
 
 std::string normalize_bone_name(const std::string& raw) {
@@ -207,34 +265,8 @@ SolveResult solve_two_bone(ArmatureModel& model, const Chain& chain,
     if (nF.norm() < 1e-6f) nF = any_perpendicular(upF);
     nF.normalize();
 
-    // The same things at rest, in rig space: bone directions and the hinge axis.
-    const Eigen::Vector3f rr = model.joint_rest_world_pos(chain.root);
-    const Eigen::Vector3f rm = model.joint_rest_world_pos(chain.mid);
-    const Eigen::Vector3f re = model.joint_rest_world_pos(chain.end);
-    const Eigen::Vector3f eU = (rm - rr).normalized();
-    const Eigen::Vector3f eL = (re - rm).normalized();
-    Eigen::Vector3f h = eU.cross(flex_direction(chain));
-    if (h.norm() < 1e-4f) h = any_perpendicular(eU);
-    h.normalize();
-
-    // The upper bone's rotation from rest is fixed by two demands: its direction
-    // lands on upF, and its hinge axis lands on nF. That is what twists the upper
-    // arm/thigh so the elbow/knee folds the way it anatomically can.
-    Eigen::Matrix3f from, to;
-    from.col(0) = eU; from.col(1) = h;  from.col(2) = eU.cross(h);
-    to.col(0) = upF;  to.col(1) = nF;   to.col(2) = upF.cross(nF);
-    const Eigen::Quaternionf dRoot = Eigen::Quaternionf(Eigen::Matrix3f(to * from.transpose())).normalized();
-
-    // The mid joint then only flexes about the hinge: the angle that carries the
-    // rest lower-bone direction onto the solved one, as seen from the upper bone.
-    const Eigen::Vector3f lLocal = dRoot.conjugate() * loF;
-    const Eigen::Vector3f eLp = eL - h * eL.dot(h);
-    const Eigen::Vector3f lp = lLocal - h * lLocal.dot(h);
-    const float flex = std::atan2(h.dot(eLp.cross(lp)), eLp.dot(lp));
-
-    Eigen::Quaternionf rootWorld = dRoot * model.joint_rest_world_rotation(chain.root);
-    Eigen::Quaternionf midWorld =
-        dRoot * Eigen::Quaternionf(Eigen::AngleAxisf(flex, h)) * model.joint_rest_world_rotation(chain.mid);
+    Eigen::Quaternionf rootWorld, midWorld;
+    limb_rotations(model, chain, upF, nF, loF, rootWorld, midWorld);
     const Eigen::Quaternionf endWorld = model.joint_world_rotation(chain.end);
 
     model.begin_pose_batch();
@@ -384,6 +416,217 @@ void mirror_pose(ArmatureModel& model, MirrorMode mode) {
     model.end_pose_batch();
 }
 
+// --- Position retarget (ARMATURE_IK.md §5.5) --------------------------------
+
+const PoseTargets::Entry* PoseTargets::find(const std::string& bone, float minConfidence) const {
+    const std::string want = normalize_bone_name(bone);
+    for (const Entry& e : joints)
+        if (e.confidence >= minConfidence && normalize_bone_name(e.bone) == want) return &e;
+    return nullptr;
+}
+
+RetargetResult solve_from_positions(ArmatureModel& model, const PoseTargets& targets,
+                                    const RetargetOptions& opts) {
+    RetargetResult res;
+    if (model.is_static() || model.joint_count() <= 0) return res;
+    const ChainSet chains = resolve_chains(model);
+    auto T = [&](const char* name) { return targets.find(name, opts.minConfidence); };
+    auto J = [&](const char* name) { return find_joint_normalized(model, name); };
+    auto rest_delta = [&](int joint) {   // a joint's current world rotation from rest
+        return model.joint_world_rotation(joint) * model.joint_rest_world_rotation(joint).conjugate();
+    };
+    std::vector<int> touched;
+    auto set_delta = [&](int joint, const Eigen::Quaternionf& fromRest) {
+        if (joint < 0) return;
+        model.set_joint_world_rotation(joint, fromRest * model.joint_rest_world_rotation(joint));
+        touched.push_back(joint);
+    };
+
+    model.begin_pose_batch();
+
+    // 1) Torso. The pelvis faces where the hip line says, the chest where the
+    //    shoulder line says; both lean along the hips→shoulders line. The spine
+    //    bones share the turn between them evenly.
+    const auto* lHip = T("leftUpperLeg");   const auto* rHip = T("rightUpperLeg");
+    const auto* lSh = T("leftUpperArm");    const auto* rSh = T("rightUpperArm");
+    const int hips = model.hips_joint();
+    Eigen::Quaternionf pelvis = (hips >= 0) ? rest_delta(hips) : Eigen::Quaternionf::Identity();
+    Eigen::Quaternionf chestD = pelvis;
+    bool haveChest = false;
+    if (lHip && rHip && lSh && rSh) {
+        const Eigen::Vector3f up = 0.5f * (lSh->pos + rSh->pos) - 0.5f * (lHip->pos + rHip->pos);
+        Eigen::Quaternionf q;
+        if (hips >= 0 && body_frame(rHip->pos - lHip->pos, up, q)) {
+            pelvis = q;
+            set_delta(hips, pelvis);
+            ++res.groups;
+        }
+        if (body_frame(rSh->pos - lSh->pos, up, q)) { chestD = q; haveChest = true; }
+    } else if (lHip && rHip && hips >= 0) {
+        // Hips only: turn the pelvis about its current up axis to face the hip line.
+        Eigen::Quaternionf q;
+        if (body_frame(rHip->pos - lHip->pos, pelvis * Eigen::Vector3f::UnitY(), q)) {
+            pelvis = q;
+            set_delta(hips, pelvis);
+            ++res.groups;
+        }
+    }
+    if (haveChest) {
+        const int spineBones[3] = {J("spine"), J("chest"), J("upperchest")};
+        int n = 0;
+        for (int b : spineBones) if (b >= 0) ++n;
+        int i = 0;
+        for (int b : spineBones) {
+            if (b < 0) continue;
+            ++i;
+            set_delta(b, pelvis.slerp(static_cast<float>(i) / static_cast<float>(n), chestD));
+        }
+        if (n > 0) ++res.groups;
+    } else {
+        // No shoulder line: the chest keeps whatever it has now.
+        const int uc = J("upperchest");
+        if (uc >= 0) chestD = rest_delta(uc);
+    }
+
+    // 2) Head: ears give the lateral axis, the nose the facing. The neck takes
+    //    half the turn from the chest.
+    const auto* lEar = T("leftEar"); const auto* rEar = T("rightEar"); const auto* nose = T("nose");
+    if (lEar && rEar && nose) {
+        const Eigen::Vector3f lat = rEar->pos - lEar->pos;
+        const Eigen::Vector3f fwd = nose->pos - 0.5f * (lEar->pos + rEar->pos);
+        Eigen::Quaternionf headD;
+        // up = lateral × forward (Z × X = Y), tipped by the rig's ear→nose pitch.
+        if (lat.norm() > 1e-6f && body_frame(lat, lat.cross(fwd), headD)) {
+            headD = headD * Eigen::Quaternionf(Eigen::AngleAxisf(opts.headPitchBias, Eigen::Vector3f::UnitZ()));
+            const int neck = J("neck"), head = J("head");
+            if (neck >= 0) set_delta(neck, chestD.slerp(0.5f, headD));
+            if (head >= 0) { set_delta(head, headD); ++res.groups; }
+        }
+    }
+
+    // 3) Limbs. Root/mid/end positions give the two bone directions; the bend
+    //    plane gives the hinge. A limb with only root+mid aims its upper bone.
+    for (const Chain& c : chains.chains) {
+        if (!c.valid()) continue;
+        const auto* tr = targets.find(model.joint_name(c.root), opts.minConfidence);
+        const auto* tm = targets.find(model.joint_name(c.mid), opts.minConfidence);
+        const auto* te = targets.find(model.joint_name(c.end), opts.minConfidence);
+        if (!tr || !tm) continue;
+        Eigen::Vector3f up = tm->pos - tr->pos;
+        if (up.norm() < 1e-6f) continue;
+        up.normalize();
+        if (!te || (te->pos - tm->pos).norm() < 1e-6f) {
+            // Upper bone only: smallest turn from where it points now; the
+            // elbow/knee keeps its current bend.
+            const Eigen::Vector3f now =
+                (model.joint_world_rotation(c.root) * Eigen::Vector3f::UnitY()).normalized();
+            model.set_joint_world_rotation(
+                c.root, Eigen::Quaternionf::FromTwoVectors(now, up) * model.joint_world_rotation(c.root));
+            touched.push_back(c.root);
+            ++res.groups;
+            continue;
+        }
+        const Eigen::Vector3f lo = (te->pos - tm->pos).normalized();
+        Eigen::Vector3f hinge = up.cross(lo);
+        if (hinge.norm() < 0.03f) {
+            // Nearly straight: the data doesn't say which way it bends, so use
+            // the anatomical side (carried by the limb's parent).
+            const Eigen::Vector3f hint = default_bend_hint(model, c);
+            Eigen::Vector3f u = hint - up * hint.dot(up);
+            if (u.norm() < 1e-4f) u = any_perpendicular(up);
+            hinge = u.cross(up);
+        }
+        hinge.normalize();
+        Eigen::Quaternionf rootWorld, midWorld;
+        limb_rotations(model, c, up, hinge, lo, rootWorld, midWorld);
+        const Eigen::Quaternionf endLocal = model.joint_pose(c.end);   // wrist/ankle stays as posed
+        model.set_joint_world_rotation(c.root, rootWorld);
+        model.set_joint_world_rotation(c.mid, midWorld);
+        model.set_joint_pose(c.end, endLocal);
+        touched.push_back(c.root);
+        touched.push_back(c.mid);
+        ++res.groups;
+    }
+
+    // 4) Hands and feet, when the source says where they point. Each starts from
+    //    the orientation its limb carries it to, then swings onto the direction.
+    struct Tip { const char* joint; const char* from; const char* to; const char* carrier; bool foot; };
+    const Tip tips[] = {
+        {"lefthand",  "leftHand",  "leftHandTip",  "leftlowerarm",  false},
+        {"righthand", "rightHand", "rightHandTip", "rightlowerarm", false},
+        {"leftfoot",  "leftHeel",  "leftFootTip",  "leftlowerleg",  true},
+        {"rightfoot", "rightHeel", "rightFootTip", "rightlowerleg", true},
+    };
+    for (const Tip& t : tips) {
+        const int joint = J(t.joint);
+        const auto* a = T(t.from);
+        const auto* b = T(t.to);
+        if (joint < 0 || !a || !b || (b->pos - a->pos).norm() < 1e-6f) continue;
+        const Eigen::Vector3f dir = (b->pos - a->pos).normalized();
+        Eigen::Quaternionf base;
+        Eigen::Vector3f ref;
+        if (t.foot) {
+            // Heel→toe is level and forward at rest; a foot follows the pelvis,
+            // not the shin (a bent knee doesn't tip a planted foot).
+            base = pelvis;
+            ref = pelvis * Eigen::Vector3f::UnitX();
+        } else {
+            const int carrier = J(t.carrier);
+            base = (carrier >= 0) ? rest_delta(carrier) : Eigen::Quaternionf::Identity();
+            ref = base * (model.joint_rest_world_rotation(joint) * Eigen::Vector3f::UnitY());
+        }
+        set_delta(joint, Eigen::Quaternionf::FromTwoVectors(ref, dir) * base);
+        ++res.groups;
+    }
+
+    // 5) Limits last, parent-first (`touched` is already in that order per group;
+    //    clamping one joint doesn't invalidate another's own limit).
+    if (opts.applyLimits && model.has_limits())
+        for (int j : touched)
+            if (model.clamp_joint_to_limit(j)) ++res.clamped;
+
+    model.end_pose_batch();
+
+    // 6) Positions are used as directions only, so a crouch would lift the feet
+    //    instead of lowering the pelvis. Put the lower ankle back at its rest height.
+    if (opts.groundFeet && hips >= 0) {
+        float lowest = 0.0f;
+        bool any = false;
+        for (ChainId id : {ChainId::LEFT_LEG, ChainId::RIGHT_LEG}) {
+            const Chain& c = chains.get(id);
+            if (!c.valid()) continue;
+            const float dy = model.joint_world_pos(c.end).y() - model.joint_rest_world_pos(c.end).y();
+            lowest = any ? std::min(lowest, dy) : dy;
+            any = true;
+        }
+        if (any) {
+            Eigen::Vector3f off = model.hips_offset();
+            off.y() -= lowest;
+            model.set_hips_offset(off);
+        }
+    }
+    return res;
+}
+
+bool load_targets_json(const std::string& text, PoseTargets& out, std::string& err) {
+    const nlohmann::json j = nlohmann::json::parse(text, nullptr, false);
+    if (j.is_discarded() || !j.is_object() || !j.contains("joints") || !j["joints"].is_array()) {
+        err = "targets file is not valid JSON with a \"joints\" array";
+        return false;
+    }
+    out.joints.clear();
+    for (const auto& e : j["joints"]) {
+        if (!e.is_object() || !e.contains("pos") || !e["pos"].is_array() || e["pos"].size() != 3) continue;
+        PoseTargets::Entry t;
+        t.bone = e.value("bone", std::string());
+        if (t.bone.empty()) continue;
+        for (int c = 0; c < 3; ++c) t.pos[c] = e["pos"][static_cast<size_t>(c)].get<float>();
+        t.confidence = e.value("confidence", 1.0f);
+        out.joints.push_back(std::move(t));
+    }
+    return true;
+}
+
 // --- Joint limits -----------------------------------------------------------
 
 bool load_limits_json(ArmatureModel& model, const std::string& text, std::string& err) {
@@ -458,6 +701,57 @@ std::string vec_str(const Eigen::Vector3f& v) {
     std::ostringstream o;
     o << std::fixed << std::setprecision(3) << "(" << v.x() << ", " << v.y() << ", " << v.z() << ")";
     return o.str();
+}
+
+// The point set a pose source would give us, read off the rig's CURRENT pose.
+PoseTargets targets_from_model(const ArmatureModel& model, const ChainSet& set) {
+    PoseTargets t;
+    auto add = [&](const std::string& name, const Eigen::Vector3f& pos) {
+        PoseTargets::Entry e;
+        e.bone = name;
+        e.pos = pos;
+        t.joints.push_back(std::move(e));
+    };
+    for (const Chain& c : set.chains) {
+        if (!c.valid()) continue;
+        for (int j : {c.root, c.mid, c.end}) add(model.joint_name(j), model.joint_world_pos(j));
+    }
+    const int head = find_joint_normalized(model, "head");
+    if (head >= 0) {
+        // Synthetic ears + nose in the head's own frame (rest: ears on ±Z, nose +X).
+        const Eigen::Quaternionf d =
+            model.joint_world_rotation(head) * model.joint_rest_world_rotation(head).conjugate();
+        const Eigen::Vector3f c = model.joint_world_pos(head) + d * Eigen::Vector3f(0.0f, 0.08f, 0.0f);
+        add("leftEar", c + d * Eigen::Vector3f(0.0f, 0.0f, -0.08f));
+        add("rightEar", c + d * Eigen::Vector3f(0.0f, 0.0f, 0.08f));
+        add("nose", c + d * Eigen::Vector3f(0.1f, 0.0f, 0.0f));
+    }
+    return t;
+}
+
+// Largest angle (radians) between each limb bone's direction and the direction
+// its targets ask for. Bones without both end points are skipped.
+float worst_bone_direction_error(const ArmatureModel& model, const ChainSet& set,
+                                 const PoseTargets& t, float minConfidence, std::ostream* detail) {
+    float worst = 0.0f;
+    for (const Chain& c : set.chains) {
+        if (!c.valid()) continue;
+        const int pairs[2][2] = {{c.root, c.mid}, {c.mid, c.end}};
+        for (const auto& pr : pairs) {
+            const auto* a = t.find(model.joint_name(pr[0]), minConfidence);
+            const auto* b = t.find(model.joint_name(pr[1]), minConfidence);
+            if (!a || !b || (b->pos - a->pos).norm() < 1e-6f) continue;
+            const Eigen::Vector3f want = (b->pos - a->pos).normalized();
+            const Eigen::Vector3f got =
+                (model.joint_world_pos(pr[1]) - model.joint_world_pos(pr[0])).normalized();
+            const float ang = std::acos(std::clamp(want.dot(got), -1.0f, 1.0f));
+            worst = std::max(worst, ang);
+            if (detail)
+                *detail << "  " << model.joint_name(pr[0]) << " -> " << model.joint_name(pr[1])
+                        << ": " << ang * 180.0f / PI << " deg\n";
+        }
+    }
+    return worst;
 }
 
 // How far clamp_joint_to_limit would move this joint (radians); pose untouched.
@@ -820,6 +1114,113 @@ int run_selftest(const std::filesystem::path& glbPath, const std::filesystem::pa
         model.reset_pose();
     }
 
+    // --- Position retarget (M4) -----------------------------------------------
+    out << "\n== Retarget from positions ==\n";
+    {
+        const Chain& la = set.get(ChainId::LEFT_ARM);
+        const Chain& ra = set.get(ChainId::RIGHT_ARM);
+        const Chain& ll = set.get(ChainId::LEFT_LEG);
+        const Chain& rl = set.get(ChainId::RIGHT_LEG);
+        const int hips = model.hips_joint();
+        const int head = find_joint_normalized(model, "head");
+        RetargetOptions exact;
+        exact.applyLimits = false;   // the round trip must be exact; limits are tested apart
+        exact.groundFeet = false;
+        Rng rng;
+        float worstDir = 0.0f, worstTorso = 0.0f, worstHead = 0.0f;
+        const int N = 40;
+        for (int i = 0; i < N && hips >= 0; ++i) {
+            // Build a pose: turned + leaning pelvis, turned head, all four limbs moved.
+            model.reset_pose();
+            const Eigen::Quaternionf turn =
+                Eigen::AngleAxisf((rng.next01() - 0.5f) * 3.0f, Eigen::Vector3f::UnitY()) *
+                Eigen::AngleAxisf((rng.next01() - 0.5f) * 0.6f, Eigen::Vector3f::UnitZ());
+            model.set_joint_world_rotation(hips, turn * model.joint_rest_world_rotation(hips));
+            if (head >= 0)
+                model.rotate_joint(head, Eigen::Quaternionf(Eigen::AngleAxisf(
+                    (rng.next01() - 0.5f) * 0.8f, rng.unit())));
+            for (const Chain* c : {&la, &ra, &ll, &rl}) {
+                const Eigen::Vector3f pr = model.joint_world_pos(c->root);
+                const float reach = (model.joint_world_pos(c->mid) - pr).norm() +
+                                    (model.joint_world_pos(c->end) - model.joint_world_pos(c->mid)).norm();
+                solve_two_bone(model, *c, pr + rng.unit() * reach * (0.45f + 0.45f * rng.next01()));
+            }
+            // What a pose source would report — then scaled and shifted, because
+            // only directions may matter.
+            PoseTargets t = targets_from_model(model, set);
+            const Eigen::Quaternionf pelvisWant = model.joint_world_rotation(hips);
+            const Eigen::Quaternionf headWant =
+                (head >= 0) ? model.joint_world_rotation(head) : Eigen::Quaternionf::Identity();
+            for (auto& e : t.joints) e.pos = e.pos * 1.7f + Eigen::Vector3f(3.0f, -2.0f, 5.0f);
+
+            model.reset_pose();
+            const RetargetResult rr = solve_from_positions(model, t, exact);
+            check(rr.groups >= 7, "retarget posed fewer groups than it was given");
+            worstDir = std::max(worstDir, worst_bone_direction_error(model, set, t, 0.5f, nullptr));
+            worstTorso = std::max(worstTorso, model.joint_world_rotation(hips).angularDistance(pelvisWant));
+            if (head >= 0)
+                worstHead = std::max(worstHead, model.joint_world_rotation(head).angularDistance(headWant));
+            for (const Chain* c : {&la, &ra, &ll, &rl})
+                check(limit_violation(model, c->mid) < 5e-3f, "retargeted elbow/knee is not a valid hinge");
+        }
+        out << N << " round trips: worst limb-direction error " << worstDir << " rad  pelvis error "
+            << worstTorso << " rad  head error " << worstHead << " rad\n";
+        check(worstDir < 2e-2f, "retarget does not reproduce limb directions");
+        check(worstTorso < 2e-2f, "retarget does not reproduce the pelvis orientation");
+        check(worstHead < 2e-2f, "retarget does not reproduce the head orientation");
+
+        // Low confidence: that limb must be left exactly as it was.
+        if (la.valid() && ra.valid()) {
+            model.reset_pose();
+            solve_two_bone(model, la, model.joint_world_pos(la.root) + Eigen::Vector3f(0.2f, -0.2f, -0.1f));
+            solve_two_bone(model, ra, model.joint_world_pos(ra.root) + Eigen::Vector3f(0.2f, 0.1f, 0.2f));
+            PoseTargets t = targets_from_model(model, set);
+            for (auto& e : t.joints)
+                if (normalize_bone_name(e.bone).rfind("left", 0) == 0 &&
+                    normalize_bone_name(e.bone).find("arm") != std::string::npos) e.confidence = 0.1f;
+            model.reset_pose();
+            const Eigen::Vector3f lHandRest = model.joint_world_pos(la.end);
+            solve_from_positions(model, t, exact);
+            const float untouched = (model.joint_world_pos(la.end) - lHandRest).norm();
+            const float rightErr = worst_bone_direction_error(model, set, t, 0.5f, nullptr);
+            out << "low-confidence left arm: moved " << untouched << " m (want 0); other limbs error "
+                << rightErr << " rad\n";
+            check(untouched < 1e-5f, "a low-confidence limb was posed anyway");
+            check(rightErr < 2e-2f, "confident limbs were not posed when another was low-confidence");
+        }
+
+        // Grounding: a deep knee bend must lower the pelvis, not lift the feet.
+        if (ll.valid() && rl.valid() && hips >= 0) {
+            model.reset_pose();
+            const PlantedFeet feet = capture_feet(model, set);
+            move_hips(model, set, model.joint_world_pos(hips) + Eigen::Vector3f(0.0f, -0.3f, 0.0f), feet);
+            const float pelvisWant = model.joint_world_pos(hips).y();
+            const PoseTargets t = targets_from_model(model, set);
+            model.reset_pose();
+            RetargetOptions grounded = exact;
+            grounded.groundFeet = true;
+            solve_from_positions(model, t, grounded);
+            const float pelvisErr = std::abs(model.joint_world_pos(hips).y() - pelvisWant);
+            const float footErr = std::max((model.joint_world_pos(ll.end) - feet.pos[0]).norm(),
+                                           (model.joint_world_pos(rl.end) - feet.pos[1]).norm());
+            out << "crouch from positions: pelvis height error " << pelvisErr << " m  feet off the floor by "
+                << footErr << " m\n";
+            check(pelvisErr < 5e-3f && footErr < 5e-3f, "grounding did not reproduce a crouch");
+        }
+
+        // With limits on it must run and leave every limited joint it set in range.
+        {
+            model.reset_pose();
+            solve_two_bone(model, la, model.joint_world_pos(la.root) + Eigen::Vector3f(-0.3f, 0.2f, 0.1f));
+            const PoseTargets t = targets_from_model(model, set);
+            model.reset_pose();
+            const RetargetResult rr = solve_from_positions(model, t);
+            out << "with limits: " << rr.groups << " groups posed, " << rr.clamped << " joints clamped\n";
+            check(limit_violation(model, la.root) < 1e-3f, "retarget left a joint outside its limit");
+        }
+        model.reset_pose();
+    }
+
     // --- Snapshot / restore ---------------------------------------------------
     out << "\n== Snapshot / restore ==\n";
     {
@@ -838,6 +1239,70 @@ int run_selftest(const std::filesystem::path& glbPath, const std::filesystem::pa
     out << "\n" << (failures == 0 ? "RESULT: PASS" : "RESULT: FAIL (" + std::to_string(failures) + ")")
         << "\n";
     return failures == 0 ? 0 : 1;
+}
+
+int run_retarget(const std::filesystem::path& glbPath, const std::filesystem::path& targetsPath,
+                 const std::filesystem::path& reportPath, const std::filesystem::path& posePresetOut) {
+    std::ofstream out(reportPath, std::ios::out | std::ios::trunc);
+    if (!out) return 2;
+    out << "ARMATURE retarget\nmodel:   " << glbPath.string() << "\ntargets: " << targetsPath.string() << "\n\n";
+
+    std::vector<char> bytes;
+    {
+        std::ifstream f(glbPath, std::ios::binary | std::ios::ate);
+        if (!f) { out << "FAIL: cannot open model\n"; return 1; }
+        bytes.resize(static_cast<size_t>(f.tellg()));
+        f.seekg(0);
+        f.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    }
+    ArmatureModel model;
+    std::string err;
+    if (!model.load_from_memory(bytes.data(), bytes.size(), err) || model.is_static()) {
+        out << "FAIL: model did not load as a poseable rig: " << err << "\n";
+        return 1;
+    }
+    std::filesystem::path limitsPath = glbPath;
+    limitsPath.replace_extension(".limits.json");
+    if (!load_limits_file(model, limitsPath, err)) out << "note: no limits loaded (" << err << ")\n";
+
+    PoseTargets targets;
+    {
+        std::ifstream f(targetsPath, std::ios::in | std::ios::binary);
+        if (!f) { out << "FAIL: cannot open targets\n"; return 1; }
+        std::stringstream ss;
+        ss << f.rdbuf();
+        if (!load_targets_json(ss.str(), targets, err)) { out << "FAIL: " << err << "\n"; return 1; }
+    }
+    out << "targets read: " << targets.joints.size() << "\n";
+
+    const RetargetOptions opts;
+    const RetargetResult rr = solve_from_positions(model, targets, opts);
+    out << "groups posed: " << rr.groups << "   joints clamped by limits: " << rr.clamped << "\n";
+    const Eigen::Vector3f hipsOff = model.hips_offset();
+    out << "hips offset: " << vec_str(hipsOff) << "\n\nlimb bone direction error (target vs result):\n";
+    const ChainSet set = resolve_chains(model);
+    const float worst = worst_bone_direction_error(model, set, targets, opts.minConfidence, &out);
+    out << "worst: " << worst * 180.0f / PI << " deg\n";
+
+    if (!posePresetOut.empty()) {
+        nlohmann::json j;
+        j["version"] = 1;
+        j["format"] = "inkternity-armature-pose";
+        j["name"] = posePresetOut.stem().string();
+        j["joints"] = nlohmann::json::array();
+        for (int k = 0; k < model.joint_count(); ++k) {
+            const Eigen::Quaternionf q = model.joint_pose(k);
+            if (q.vec().squaredNorm() > 1e-8f)
+                j["joints"].push_back({{"bone", model.joint_name(k)},
+                                       {"qx", q.x()}, {"qy", q.y()}, {"qz", q.z()}, {"qw", q.w()}});
+        }
+        j["hips"] = {hipsOff.x(), hipsOff.y(), hipsOff.z()};
+        std::ofstream pf(posePresetOut, std::ios::out | std::ios::trunc);
+        if (!pf) { out << "FAIL: cannot write pose preset\n"; return 1; }
+        pf << j.dump(2);
+        out << "\npose preset written: " << posePresetOut.string() << "\n";
+    }
+    return rr.groups > 0 ? 0 : 1;
 }
 
 }  // namespace IK

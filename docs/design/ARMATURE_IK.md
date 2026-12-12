@@ -3,8 +3,10 @@
 **Status:** IN PROGRESS (2026-12-12). **M1 done** (solver + `--armature-ik-selftest`).
 **M2 done** — Move tool tested in-app by zynx (2026-12-12): "work well". **M3 + M5 built**
 (pose undo, mirror, joint limits, hips drag with planted feet — pulled forward at zynx's
-request); see §11 for what changed from the plan. **M4 not started.** Save format bumped to
-INFPNT000037 / 0.36.0 for the hips offset.
+request), tested in-app by zynx: "works". **M4 done** — `solve_from_positions` + the
+`--armature-retarget` dev command; self-test round trips pass. See §11 for what changed from
+the plan. Save format bumped to INFPNT000037 / 0.36.0 for the hips offset. **All milestones
+complete; the two AI docs are unblocked.**
 **Owner:** Inkternity client.
 **Related:** [PHASE9.md](PHASE9.md) (the poser), [ARMATURE-SCHEMA.md](ARMATURE-SCHEMA.md) (rig
 ground truth), [PHASE9.5.md](PHASE9.5.md) (pose presets).
@@ -239,6 +241,34 @@ in `input_key_callback` while the editor is open; the stack dies with the modal.
 - **Self-test coverage** now includes hinge validity of every solve, limits on gizmo turns,
   the hips move (reachable and over-reach), all three mirror modes including a turned figure,
   and snapshot/restore of the hips offset.
+
+### M4 as built (2026-12-12)
+- **API** (`src/Armature/ArmatureIK.hpp`): `PoseTargets` (named positions + confidence),
+  `RetargetOptions { minConfidence, applyLimits, groundFeet, headPitchBias }`,
+  `RetargetResult { groups, clamped }`, `solve_from_positions`, `load_targets_json`.
+- **Target names** are rig joint names for the point at that joint: `left/rightUpperLeg` (hip
+  joints), `left/rightUpperArm` (shoulder joints), `…LowerArm` (elbow), `…Hand` (wrist),
+  `…LowerLeg` (knee), `…Foot` (ankle); plus `leftEar`, `rightEar`, `nose`, and optional
+  `…HandTip`, `…Heel`, `…FootTip`. Space: +Y up, forward +X, **left = −Z**.
+- **Torso** (differs from §5.5 steps 1–2): the pelvis faces the hip line and the chest the
+  shoulder line, both leaning along hips→shoulders; `spine`/`chest`/`upperChest` share the
+  difference evenly. Four torso points cannot separate a spine curl from a pelvis tilt, so a
+  forward bend comes out as a lean from the pelvis.
+- **Limbs** reuse the IK hinge construction, so retargeted elbows and knees are valid hinges.
+  A nearly straight limb takes the anatomical bend side. A limb with only root + mid aims its
+  upper bone and keeps its current bend.
+- **Head**: ears give the lateral axis, the nose the facing; the neck takes half the turn.
+  `headPitchBias` is there because a real face's ears→nose line is not level — to be
+  calibrated in ARMATURE_PHOTO_POSE M0.
+- **Feet** follow the pelvis's facing, not the shin, when heel + toe are given.
+- **Grounding** (new): positions are directions only, so a crouch would otherwise lift the
+  feet. With `groundFeet` the pelvis is shifted so the lower ankle sits at its rest height.
+- **Dev command:** `inkternity --armature-retarget <model.glb> <targets.json> <report.txt>
+  [pose.json]`. Targets file: `{"joints":[{"bone":"leftHand","pos":[x,y,z],"confidence":0.9}]}`.
+  The optional pose file is a normal pose preset — copy it into the config dir's
+  `armature_poses/` to view the result in the editor.
+- **Not wired into the editor.** M4 is the API and the dev command only; the first UI caller is
+  ARMATURE_PHOTO_POSE.
 
 ### Still open
 - The cone values in the limits file are first guesses and need artist tuning.

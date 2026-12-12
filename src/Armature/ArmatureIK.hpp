@@ -11,6 +11,7 @@
 #include <array>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace Armature {
 
@@ -93,6 +94,59 @@ void move_hips(ArmatureModel& model, const ChainSet& chains,
 // mirrors the whole pose left↔right, including the pelvis and its offset.
 enum class MirrorMode { LEFT_TO_RIGHT, RIGHT_TO_LEFT, FLIP };
 void mirror_pose(ArmatureModel& model, MirrorMode mode);
+
+// --- Position retarget (ARMATURE_IK.md §5.5, M4) ----------------------------
+// Fit the rig to a set of named 3D joint positions — the common entry point for
+// anything that estimates a pose as points (photo landmarks, a learned pose
+// network). Positions are used as DIRECTIONS only, so the source's scale,
+// placement and proportions don't matter.
+//
+// Space: +Y up, the figure's forward = +X, the figure's LEFT = −Z (rig space).
+//
+// Recognised target names (matched case/whitespace-insensitively):
+//   torso  leftUpperLeg, rightUpperLeg   (the two hip joints)
+//          leftUpperArm, rightUpperArm   (the two shoulder joints)
+//   limbs  leftLowerArm, leftHand, leftLowerLeg, leftFoot (+ right…)
+//          — i.e. elbow, wrist, knee, ankle, each named by the rig joint there
+//   head   leftEar, rightEar, nose
+//   tips   leftHandTip (with leftHand), leftHeel + leftFootTip (+ right…)
+// Any group whose points are missing or below `minConfidence` is left exactly
+// as it was, so a half-body source poses only that half.
+struct PoseTargets {
+    struct Entry {
+        std::string bone;
+        Eigen::Vector3f pos = Eigen::Vector3f::Zero();
+        float confidence = 1.0f;
+    };
+    std::vector<Entry> joints;
+    // First entry with that (normalised) name at or above the confidence, or nullptr.
+    const Entry* find(const std::string& bone, float minConfidence) const;
+};
+struct RetargetOptions {
+    float minConfidence = 0.5f;
+    bool applyLimits = true;      // clamp the joints it set into their limits
+    bool groundFeet = true;       // shift the pelvis so the lower ankle is at rest height
+    // The rig's ears→nose line isn't exactly level; sources that define "facing"
+    // that way can correct the head's pitch here (radians, + = chin up).
+    float headPitchBias = 0.0f;
+};
+struct RetargetResult {
+    int groups = 0;    // torso / spine / head / each limb / each hand or foot posed
+    int clamped = 0;   // joints the limits pulled back
+};
+// One skin refresh; callers wanting undo snapshot the pose first.
+RetargetResult solve_from_positions(ArmatureModel& model, const PoseTargets& targets,
+                                    const RetargetOptions& opts = {});
+
+// Targets file: {"joints":[{"bone":"leftHand","pos":[x,y,z],"confidence":0.9},…]}
+bool load_targets_json(const std::string& text, PoseTargets& out, std::string& err);
+
+// Dev flag `--armature-retarget`: load a rig and a targets file, fit, and write a
+// text report (how well each bone direction was matched). If `posePresetOut` is
+// non-empty, also write the result as a pose preset JSON — drop it into the
+// app's armature_poses folder to look at it in the editor.
+int run_retarget(const std::filesystem::path& glbPath, const std::filesystem::path& targetsPath,
+                 const std::filesystem::path& reportPath, const std::filesystem::path& posePresetOut);
 
 // --- Joint limits (ARMATURE_IK.md §5.6) -------------------------------------
 // Parse a limits JSON ({"joints": {"<bone>": {...}}}, angles in degrees) and

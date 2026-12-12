@@ -806,6 +806,26 @@ std::optional<int> dispatch(int argc, char** argv) {
         return rc;
     }
 
+    // ARMATURE_IK.md M4: fit a rig to a joint-positions file (e.g. photo landmarks)
+    // and report the match; optionally write the result as a pose preset.
+    if (cmd == "--armature-retarget") {
+        if (argc < 5) {
+            early_log("usage: --armature-retarget <model.glb> <targets.json> <out-report.txt> [out-pose.json]");
+            return 1;
+        }
+        Logger::get().add_log("INFO",       [](const std::string&) {});
+        Logger::get().add_log("USERINFO",   [](const std::string&) {});
+        Logger::get().add_log("WORLDFATAL", [](const std::string&) {});
+        Logger::get().add_log("FATAL",      [](const std::string& t){ std::cerr << "[FATAL] " << t << std::endl; });
+        const int rc = Armature::IK::run_retarget(
+            std::filesystem::path(argv[2]), std::filesystem::path(argv[3]),
+            std::filesystem::path(argv[4]),
+            argc >= 6 ? std::filesystem::path(argv[5]) : std::filesystem::path());
+        early_log(std::string("armature-retarget: ") + (rc == 0 ? "done" : "FAILED") +
+                  " — report at " + argv[4]);
+        return rc;
+    }
+
     return std::nullopt;
 }
 
