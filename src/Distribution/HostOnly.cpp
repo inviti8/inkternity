@@ -33,6 +33,7 @@
 #include "../CustomEvents.hpp"
 #include "../HostMode.hpp"
 #include "../SwitchCWD.hpp"
+#include "../Armature/ArmatureIK.hpp"
 #include <Helpers/Logger.hpp>
 #include <Helpers/Networking/NetLibrary.hpp>
 #include <Helpers/StringHelpers.hpp>
@@ -785,6 +786,24 @@ std::optional<int> dispatch(int argc, char** argv) {
         }
         return run_repair_waypoints(std::filesystem::path(argv[2]),
                                     std::filesystem::path(argv[3]));
+    }
+
+    // ARMATURE_IK.md M1: headless check of the limb IK solver against a rig.
+    // Pure CPU (no window, no GL, no canvas).
+    if (cmd == "--armature-ik-selftest") {
+        if (argc < 4) {
+            early_log("usage: --armature-ik-selftest <model.glb> <out-report.txt>");
+            return 1;
+        }
+        Logger::get().add_log("INFO",       [](const std::string&) {});
+        Logger::get().add_log("USERINFO",   [](const std::string&) {});
+        Logger::get().add_log("WORLDFATAL", [](const std::string&) {});
+        Logger::get().add_log("FATAL",      [](const std::string& t){ std::cerr << "[FATAL] " << t << std::endl; });
+        const int rc = Armature::IK::run_selftest(std::filesystem::path(argv[2]),
+                                                  std::filesystem::path(argv[3]));
+        early_log(std::string("armature-ik-selftest: ") + (rc == 0 ? "PASS" : "FAIL") +
+                  " — report at " + argv[3]);
+        return rc;
     }
 
     return std::nullopt;

@@ -117,6 +117,27 @@ public:
     int find_joint(const std::string& name) const;
     const std::string& joint_name(int jointIndex) const { return mJointNames[jointIndex]; }
 
+    // --- IK support (ARMATURE_IK.md §5.1) -----------------------------------
+    // Nearest ancestor that is a joint (skipping non-joint nodes), or -1.
+    int joint_parent(int jointIndex) const;
+    // Render-space rotation of a joint, computed LIVE from the node tree (so it
+    // is valid inside a pose batch, unlike the cached joint_world_matrix()).
+    Eigen::Quaternionf joint_world_rotation(int jointIndex) const;
+    // Same, for the rest (identity) pose — the reference for "how far has this
+    // joint turned from rest", used to carry rig-space hints into a posed figure.
+    Eigen::Quaternionf joint_rest_world_rotation(int jointIndex) const;
+    // Set a joint's pose so its render-space rotation equals `worldRot`:
+    // pose = rest^-1 * parentWorld^-1 * worldRot. Parents must already be final.
+    void set_joint_world_rotation(int jointIndex, const Eigen::Quaternionf& worldRot);
+    // Defer the skin refresh while a solver writes many joints; nestable. The
+    // cached joint_world_matrix()/joint_world_pos() are STALE until the outermost
+    // end_pose_batch().
+    void begin_pose_batch();
+    void end_pose_batch();
+    // Whole-pose copy (4 floats/joint, xyzw) for the editor's pose undo.
+    std::vector<float> pose_snapshot() const { return mJointPose; }
+    void restore_pose(const std::vector<float>& snapshot);
+
 private:
     // Interleaved vertex layout: pos(3) normal(3) joints(4) weights(4).
     static constexpr int FLOATS_PER_VERT = 14;
@@ -185,7 +206,12 @@ private:
     // `zUpToYUp` applies the −90°-about-X up-axis correction (see load_from_memory).
     bool load_static(cgltf_data* gltf, std::string& err, bool zUpToYUp = false);
 
-    Eigen::Matrix4f node_local_matrix(int nodeIndex) const;
+    Eigen::Matrix4f node_local_matrix(int nodeIndex, bool withPose = true) const;
+    // Render-space (meshInv * world) matrix of one node, walking its ancestors.
+    Eigen::Matrix4f node_render_matrix(int nodeIndex, bool withPose) const;
+    void pose_changed();   // recompute_skin() now, or mark dirty inside a batch
+    int mBatchDepth = 0;
+    bool mBatchDirty = false;
     void compute_node_worlds(std::vector<Eigen::Matrix4f>& world) const;
     void recompute_skin();
     void build_pickable_set();

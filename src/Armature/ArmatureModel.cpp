@@ -577,11 +577,11 @@ bool ArmatureModel::load_static(cgltf_data* gltf, std::string& err, bool zUpToYU
 
 // --- FK posing (CPU; available on all backends) ---------------------------
 
-Eigen::Matrix4f ArmatureModel::node_local_matrix(int nodeIndex) const {
+Eigen::Matrix4f ArmatureModel::node_local_matrix(int nodeIndex, bool withPose) const {
     const NodeT& n = mNodes[nodeIndex];
     if (n.hasMatrix) return Eigen::Map<const Eigen::Matrix4f>(n.matrix);
     Eigen::Quaternionf q(n.r[3], n.r[0], n.r[1], n.r[2]);  // w,x,y,z from xyzw
-    if (n.joint >= 0) {
+    if (withPose && n.joint >= 0) {
         const float* p = &mJointPose[static_cast<size_t>(n.joint) * 4];
         q = q * Eigen::Quaternionf(p[3], p[0], p[1], p[2]);  // rest * pose (local frame)
     }
@@ -648,7 +648,7 @@ void ArmatureModel::rotate_joint(int jointIndex, const Eigen::Quaternionf& delta
     float* p = &mJointPose[static_cast<size_t>(jointIndex) * 4];
     const Eigen::Quaternionf nq = (Eigen::Quaternionf(p[3], p[0], p[1], p[2]) * deltaLocal).normalized();
     p[0] = nq.x(); p[1] = nq.y(); p[2] = nq.z(); p[3] = nq.w();
-    recompute_skin();
+    pose_changed();
 }
 
 void ArmatureModel::set_joint_pose(int jointIndex, const Eigen::Quaternionf& localPose) {
@@ -656,7 +656,7 @@ void ArmatureModel::set_joint_pose(int jointIndex, const Eigen::Quaternionf& loc
     const Eigen::Quaternionf q = localPose.normalized();
     float* p = &mJointPose[static_cast<size_t>(jointIndex) * 4];
     p[0] = q.x(); p[1] = q.y(); p[2] = q.z(); p[3] = q.w();
-    recompute_skin();
+    pose_changed();
 }
 
 void ArmatureModel::reset_pose() {
@@ -664,7 +664,82 @@ void ArmatureModel::reset_pose() {
         float* p = &mJointPose[static_cast<size_t>(j) * 4];
         p[0] = p[1] = p[2] = 0.0f; p[3] = 1.0f;
     }
-    recompute_skin();
+    pose_changed();
+}
+
+// --- IK support (ARMATURE_IK.md §5.1) --------------------------------------
+
+namespace {
+// Rotation part of an affine matrix, tolerant of (shear-free) scale.
+Eigen::Quaternionf rotation_of(const Eigen::Matrix4f& m) {
+    Eigen::Matrix3f r = m.block<3, 3>(0, 0);
+    for (int c = 0; c < 3; ++c) {
+        const float len = r.col(c).norm();
+        if (len > 1e-12f) r.col(c) /= len;
+    }
+    return Eigen::Quaternionf(r).normalized();
+}
+}  // namespace
+
+void ArmatureModel::pose_changed() {
+    if (mBatchDepth > 0) mBatchDirty = true;
+    else recompute_skin();
+}
+
+void ArmatureModel::begin_pose_batch() { ++mBatchDepth; }
+
+void ArmatureModel::end_pose_batch() {
+    if (mBatchDepth > 0) --mBatchDepth;
+    if (mBatchDepth == 0 && mBatchDirty) {
+        mBatchDirty = false;
+        recompute_skin();
+    }
+}
+
+void ArmatureModel::restore_pose(const std::vector<float>& snapshot) {
+    if (snapshot.size() != mJointPose.size()) return;
+    mJointPose = snapshot;
+    pose_changed();
+}
+
+Eigen::Matrix4f ArmatureModel::node_render_matrix(int nodeIndex, bool withPose) const {
+    Eigen::Matrix4f m = Eigen::Matrix4f::Identity();
+    for (int c = nodeIndex; c >= 0; c = mNodes[c].parent)
+        m = (node_local_matrix(c, withPose) * m).eval();
+    return Eigen::Map<const Eigen::Matrix4f>(mMeshWorldInv.data()) * m;
+}
+
+int ArmatureModel::joint_parent(int jointIndex) const {
+    if (jointIndex < 0 || jointIndex >= mJointCount) return -1;
+    for (int c = mNodes[mJointToNode[jointIndex]].parent; c >= 0; c = mNodes[c].parent)
+        if (mNodes[c].joint >= 0) return mNodes[c].joint;
+    return -1;
+}
+
+Eigen::Quaternionf ArmatureModel::joint_world_rotation(int jointIndex) const {
+    if (jointIndex < 0 || jointIndex >= mJointCount) return Eigen::Quaternionf::Identity();
+    return rotation_of(node_render_matrix(mJointToNode[jointIndex], true));
+}
+
+Eigen::Quaternionf ArmatureModel::joint_rest_world_rotation(int jointIndex) const {
+    if (jointIndex < 0 || jointIndex >= mJointCount) return Eigen::Quaternionf::Identity();
+    return rotation_of(node_render_matrix(mJointToNode[jointIndex], false));
+}
+
+void ArmatureModel::set_joint_world_rotation(int jointIndex, const Eigen::Quaternionf& worldRot) {
+    if (jointIndex < 0 || jointIndex >= mJointCount) return;
+    const NodeT& n = mNodes[mJointToNode[jointIndex]];
+    if (n.hasMatrix) return;   // matrix nodes carry no pose (node_local_matrix ignores it)
+    const Eigen::Quaternionf parentWorld = (n.parent >= 0)
+        ? rotation_of(node_render_matrix(n.parent, true))
+        : rotation_of(Eigen::Map<const Eigen::Matrix4f>(mMeshWorldInv.data()));
+    const Eigen::Quaternionf rest(n.r[3], n.r[0], n.r[1], n.r[2]);
+    // world = parentWorld * rest * pose  →  pose = rest^-1 * parentWorld^-1 * world
+    const Eigen::Quaternionf q =
+        (rest.conjugate() * parentWorld.conjugate() * worldRot.normalized()).normalized();
+    float* p = &mJointPose[static_cast<size_t>(jointIndex) * 4];
+    p[0] = q.x(); p[1] = q.y(); p[2] = q.z(); p[3] = q.w();
+    pose_changed();
 }
 
 void ArmatureModel::set_height(float scale) {
