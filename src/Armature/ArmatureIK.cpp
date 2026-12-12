@@ -588,20 +588,38 @@ RetargetResult solve_from_positions(ArmatureModel& model, const PoseTargets& tar
     model.end_pose_batch();
 
     // 6) Positions are used as directions only, so a crouch would lift the feet
-    //    instead of lowering the pelvis. Put the lower ankle back at its rest height.
+    //    instead of lowering the pelvis. Rest the body's LOWEST point on the floor
+    //    (the height the ankles have at rest): feet for a stand or crouch, hands
+    //    for a handstand, the pelvis for a seat — so the figure never sinks out
+    //    of view. Sideways the pelvis goes back to where it stands at rest.
     if (opts.groundFeet && hips >= 0) {
-        float lowest = 0.0f;
-        bool any = false;
+        float floorY = 0.0f, lowest = 0.0f;
+        bool haveFloor = false, any = false;
+        auto consider = [&](int joint) {
+            if (joint < 0) return;
+            const float y = model.joint_world_pos(joint).y();
+            lowest = any ? std::min(lowest, y) : y;
+            any = true;
+        };
         for (ChainId id : {ChainId::LEFT_LEG, ChainId::RIGHT_LEG}) {
             const Chain& c = chains.get(id);
             if (!c.valid()) continue;
-            const float dy = model.joint_world_pos(c.end).y() - model.joint_rest_world_pos(c.end).y();
-            lowest = any ? std::min(lowest, dy) : dy;
-            any = true;
+            const float y = model.joint_rest_world_pos(c.end).y();
+            floorY = haveFloor ? std::min(floorY, y) : y;
+            haveFloor = true;
         }
-        if (any) {
+        for (const Chain& c : chains.chains) {
+            if (!c.valid()) continue;
+            consider(c.mid);
+            consider(c.end);
+        }
+        consider(hips);
+        consider(J("head"));
+        if (haveFloor && any) {
             Eigen::Vector3f off = model.hips_offset();
-            off.y() -= lowest;
+            off.x() = 0.0f;
+            off.z() = 0.0f;
+            off.y() -= (lowest - floorY);
             model.set_hips_offset(off);
         }
     }
@@ -1206,6 +1224,29 @@ int run_selftest(const std::filesystem::path& glbPath, const std::filesystem::pa
             out << "crouch from positions: pelvis height error " << pelvisErr << " m  feet off the floor by "
                 << footErr << " m\n";
             check(pelvisErr < 5e-3f && footErr < 5e-3f, "grounding did not reproduce a crouch");
+        }
+
+        // Upside down: the hands, not the ankles, must end on the floor — the
+        // figure must not sink below it (it used to leave the view entirely).
+        if (hips >= 0 && la.valid() && ll.valid()) {
+            model.reset_pose();
+            const float floorY = std::min(model.joint_rest_world_pos(ll.end).y(),
+                                          model.joint_rest_world_pos(rl.end).y());
+            model.set_joint_world_rotation(hips, Eigen::Quaternionf(Eigen::AngleAxisf(PI, Eigen::Vector3f::UnitZ())) *
+                                                     model.joint_rest_world_rotation(hips));
+            const PoseTargets t = targets_from_model(model, set);
+            model.reset_pose();
+            RetargetOptions grounded = exact;
+            grounded.groundFeet = true;
+            solve_from_positions(model, t, grounded);
+            float low = 1e9f;
+            for (int j = 0; j < model.joint_count(); ++j) low = std::min(low, model.joint_world_pos(j).y());
+            const float sink = floorY - low;   // how far any joint is under the floor
+            const float feetUp = model.joint_world_pos(ll.end).y() - model.joint_world_pos(hips).y();
+            out << "inverted figure: deepest joint " << sink << " m below the floor; ankles "
+                << feetUp << " m above the pelvis\n";
+            check(sink < 0.25f, "an inverted figure sank through the floor");
+            check(feetUp > 0.3f, "inverted figure was not reproduced");
         }
 
         // With limits on it must run and leave every limited joint it set in range.

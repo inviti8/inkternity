@@ -125,7 +125,7 @@ struct PoseTargets {
 struct RetargetOptions {
     float minConfidence = 0.5f;
     bool applyLimits = true;      // clamp the joints it set into their limits
-    bool groundFeet = true;       // shift the pelvis so the lower ankle is at rest height
+    bool groundFeet = true;       // rest the body's lowest point on the floor, pelvis centred
     // The rig's ears→nose line isn't exactly level; sources that define "facing"
     // that way can correct the head's pitch here (radians, + = chin up).
     float headPitchBias = 0.0f;

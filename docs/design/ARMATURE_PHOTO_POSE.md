@@ -149,6 +149,45 @@ doc and a first-hand read of the SAM License.
 
 **Rough total M0–M3: ~7–10 days.**
 
+### M0 first run (2026-12-12) — partial, not yet a go/no-go
+`scripts/pose_landmarks_spike.py` (run with `uv run`) → targets file + 2D overlay per image →
+`inkternity --armature-retarget` → report + pose preset (`--install` copies it into the pose
+library).
+- **Photos (2 tried, need ~20):** both detected with mean visibility ≥ 0.96; all 11 groups
+  posed; the rig matched the landmark directions within 1°. The 2D overlays sit on the right
+  joints. Axis map `(x, y, z) → (−z, −y, −x)` gives subject-left = −Z as required (checked on
+  the numbers). **The 3D result has not been looked at on the mannequin yet** — depth
+  quality, head pitch and hand/foot direction are unjudged.
+- **Drawings (5 tried): fail.** No detection at default confidence, cropped or
+  contrast-boosted, `full` or `heavy` model. At confidence 0.1 three "detections" came back,
+  all garbage (skeleton on a boot, a torso-sized blob, a background shape). MediaPipe Pose is
+  a photo model; **sketch input needs a different model or stays out of scope.**
+- **Wider set (24 Wikimedia Commons photos, 2026-12-12):** 14 detected, 10 not. Of the 10
+  misses, 8 were not fair tests (tattoo close-up, a deer, a manuscript, a survival suit, a
+  group portrait, three with a tiny distant figure); 2 were real misses (an inverted
+  handstand in a crowd, two overlapping figures in an old print). The 14 hits include side
+  view, seated with crossed legs, kneeling, high kicks, a one-arm handstand, fencing lunges
+  and tree pose; 2D overlays are on the right joints in all but one (two entwined dancers,
+  skeleton mixed between them). zynx judged the first two 3D results in the editor: "look good".
+- **Findings to carry into M1+:** (1) the figure must be reasonably large in frame — offer a
+  crop; (2) with several people it picks one, unpredictably — the crop solves that too;
+  (3) the joint limits are too tight for real poses: in 5 of 14 the clamp pulled a limb
+  4–19° off the detected direction (high kick thigh, fencing arms, raised arms) — loosen
+  them or retarget with `applyLimits=false`; (4) occluded limbs come back low-confidence and
+  are correctly left unposed (7–9 groups instead of 11).
+- **M0 verdict (zynx, 2026-12-12): success for photos** — "generally a usable solution" after
+  viewing the 16 fitted poses in the editor. Follow-ups done the same day: joint limits
+  loosened (no fit is now pulled more than 0.1° off its landmarks; was up to 19°), and
+  grounding changed from "lower ankle on the floor" to "lowest body point on the floor, pelvis
+  centred" — a handstand used to sink the whole figure out of view.
+- **Delivery decision (zynx, 2026-12-12): ship the detector as a frozen Python executable
+  that Inkternity downloads on first use and runs as a subprocess**, not in-process C++
+  inference. Template: `src/C2PA/StellarCli` (PATH → cache under config → pinned GitHub
+  Releases download with progress). This supersedes the in-process plan in the sections
+  above; they need rewriting before M1.
+- `full` model is the working default; first run pulls ~300 MB of Python packages (offline
+  tooling only).
+
 ## 11. Touch points
 - **New:** `src/Armature/PoseEstimator.{hpp,cpp}`, `scripts/pose_landmarks_spike.py`,
   `scripts/convert_pose_model.py`, the bundled model under `assets/data/models/`.
