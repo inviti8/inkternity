@@ -12,7 +12,7 @@ Exit code: 0 = figure found and file written, 2 = no figure (file still written,
 "found": false), 1 = error (message on stderr).
 
 Output:
-    {"version": 1, "helper": "1.0.0", "found": true,
+    {"version": 1, "helper": "1.0.1", "found": true,
      "joints": [{"bone": "leftHand", "pos": [x, y, z], "confidence": 0.98}, ...]}
 Positions are in rig space: +Y up, the figure's forward = +X, its left = -Z.
 """
@@ -23,7 +23,7 @@ import json
 import sys
 from pathlib import Path
 
-HELPER_VERSION = "1.0.0"
+HELPER_VERSION = "1.0.1"
 MODEL_FILE = "pose_landmarker_full.task"
 
 # MediaPipe pose landmark indices.

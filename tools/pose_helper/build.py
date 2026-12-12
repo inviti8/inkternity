@@ -47,6 +47,28 @@ def main() -> int:
     for f in (internal / "cv2").glob("opencv_videoio_ffmpeg*"):
         f.unlink()
 
+    # Licence texts: our notices file plus whatever each installed package ships.
+    import importlib.metadata as md
+    bundle = HERE / "dist" / "pose_helper"
+    shutil.copyfile(HERE / "THIRD_PARTY_NOTICES.txt", bundle / "THIRD_PARTY_NOTICES.txt")
+    lic_root = bundle / "licenses"
+    shutil.rmtree(lic_root, ignore_errors=True)
+    for dist in md.distributions():
+        name = (dist.metadata["Name"] or "").strip()
+        for f in dist.files or []:
+            base = f.name.upper()
+            if not name or not base.startswith(("LICENSE", "LICENCE", "NOTICE", "COPYING")):
+                continue
+            src = Path(dist.locate_file(f))
+            if src.is_file():
+                (lic_root / name).mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src, lic_root / name / f.name)
+    py_license = Path(sys.base_prefix) / "LICENSE.txt"
+    if py_license.is_file():
+        (lic_root / "Python").mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(py_license, lic_root / "Python" / "LICENSE.txt")
+    assert (lic_root / "mediapipe").is_dir(), "mediapipe licence text not found"
+
     plat = {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux")
     arch = {"amd64": "x64", "x86_64": "x64", "arm64": "arm64", "aarch64": "arm64"}.get(
         platform.machine().lower(), platform.machine().lower())

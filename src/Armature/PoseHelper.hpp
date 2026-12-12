@@ -31,7 +31,7 @@ class PoseHelper {
 public:
     // Bump together with HELPER_VERSION in tools/pose_helper/pose_helper.py and
     // publish the matching `pose-helper-v<version>` release first.
-    static constexpr const char* PINNED_VERSION = "1.0.0";
+    static constexpr const char* PINNED_VERSION = "1.0.1";
 
     enum class State { UNKNOWN, READY, NOT_INSTALLED, INSTALLING, INSTALL_FAILED };
     enum class Stage { IDLE, DOWNLOADING, EXTRACTING, DONE, FAILED };

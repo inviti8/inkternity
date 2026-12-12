@@ -1,7 +1,12 @@
 # ARMATURE_PHOTO_POSE.md — pose the armature from a photo, on-device
 
-**Status:** PROPOSED (2026-12-11). Not started. Decisions in §4 are proposals to lock; the
-licence items in §9 must be confirmed before any model file is bundled.
+**Status:** SHIPPED in the editor (2026-12-12) as **Pose from Image**, via a downloaded helper
+executable rather than the in-process inference this document originally proposed. **Read
+"M0 first run" under §10 first — it is the as-built record;** §4–§8 describe the superseded
+in-process plan and are kept for history. Licence gate (§9) closed: Google's model card states
+"LICENSED UNDER Apache License, Version 2.0" for the pose model (read 2026-12-12); notices ship
+in the helper archive (`THIRD_PARTY_NOTICES.txt` + `licenses/`) and in the app at
+`assets/data/third_party_licenses/MediaPipe`. Helper release: `pose-helper-v1.0.1`.
 **Owner:** Inkternity client.
 **Related:** [ARMATURE_IK.md](ARMATURE_IK.md) (**hard dependency: M4, `solve_from_positions`**),
 [ARMATURE-SCHEMA.md](ARMATURE-SCHEMA.md), [ARMATURE_LEARNED_IK.md](ARMATURE_LEARNED_IK.md).

@@ -1,6 +1,6 @@
 [project]
 name = "inkternity-pose-helper"
-version = "1.0.0"
+version = "1.0.1"
 description = "Finds a human figure in an image and writes joint targets for Inkternity's armature"
 requires-python = ">=3.10,<3.13"
 dependencies = [

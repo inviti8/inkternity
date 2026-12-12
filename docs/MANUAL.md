@@ -302,7 +302,14 @@ Notes: a trail only appears for effects authored with **non-relative** particles
 - The editor has tabbed controls along the top:
   - **Camera** — **Orbit / Pan / Zoom** drag-tool buttons (like the canvas tools), plus a **Field of View** slider and a **Perspective ⇄ Orthographic** toggle (orthographic removes foreshortening — handy for clean reference)
   - **Light** — direction, intensity, ambient, and a soft sky fill
-  - **Pose** — click a joint dot, then drag the **red / green / blue axis handles** to rotate it (X/Y/Z); **Reset Pose** clears it. **Pose presets** save/load named poses (by bone name, so they apply to any compatible figure) with a thumbnail per pose
+  - **Pose** — two drag tools, **Rotate** and **Move (IK)**:
+    - **Rotate** — click a joint dot, then drag the **red / green / blue axis handles** to rotate it (X/Y/Z)
+    - **Move (IK)** — drag a **hand or foot** and the whole arm or leg follows, bending at the elbow or knee; drag an **elbow or knee** to swing which way it points; drag the **hips** dot to move the pelvis while **both feet stay planted** (crouch, lean, shift weight). The orange dots are the handles
+    - **Undo / Redo** step through pose changes inside the editor (the usual undo/redo keys work too)
+    - **Mirror** — **L > R** / **R > L** copy one side of the figure onto the other; **Flip** swaps the whole pose left-for-right
+    - **Joint limits: On / Off** — on keeps joints within a natural range while you rotate them (elbows and knees only bend one way); turn it off for exaggerated poses
+    - **Pose from Image…** — pick a **photo of a person** and the figure takes up that pose; Undo puts the old pose back. The first use downloads a small helper program (about 80–110 MB, one time; needs an internet connection); after that it works offline and the photo never leaves your computer. Works best with **one clearly visible person who fills a good part of the picture** — small or distant figures and group shots may not be found, with several people it picks one, and a limb that is hidden in the photo keeps its current pose. It is trained on photographs, so **drawings and cartoons are usually not recognised**
+    - **Reset Pose** clears the pose. **Pose presets** save/load named poses (by bone name, so they apply to any compatible figure) with a thumbnail per pose
   - **Body** — a **Height** slider (limbs lengthen naturally) and **shape-key sliders** (gender, build, head/eye/nose/mouth shape, expressions) in collapsible groups
   - **Materials** — per-material colors via the color picker
 - The square outline marks exactly what will be captured. **Bake** writes the posed figure back to the canvas as an image and returns you to the drawing; everything (pose, camera, light, lens, customization) is saved, so you can **double-click to re-edit** any time. Move/scale/rotate the baked figure with the Edit tool like any object

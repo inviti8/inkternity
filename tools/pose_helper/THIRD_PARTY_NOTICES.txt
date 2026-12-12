@@ -1,0 +1,23 @@
+Inkternity pose helper — third-party notices
+=============================================
+
+This program finds a human figure in an image for Inkternity's "Pose from
+Image". It is built from the following third-party components.
+
+Pose model
+  MediaPipe Pose Landmarker (BlazePose GHUM 3D), "full" variant, by Google.
+  Licensed under the Apache License, Version 2.0 (stated in Google's model card:
+  https://storage.googleapis.com/mediapipe-assets/Model%20Card%20BlazePose%20GHUM%203D.pdf).
+  The model card lists surveillance and identity recognition as out of scope;
+  Inkternity uses it only to pose a drawing mannequin from a picture you choose.
+
+Software
+  MediaPipe        Apache License 2.0   https://github.com/google-ai-edge/mediapipe
+  OpenCV           Apache License 2.0   https://opencv.org
+  NumPy            BSD 3-Clause         https://numpy.org
+  Python           PSF License          https://www.python.org
+  PyInstaller bootloader  GPL 2.0 with the bootloader exception (permits
+                   distributing frozen programs under any licence)
+
+The full licence texts shipped by each Python package used in this build are in
+the "licenses" folder next to this file.
