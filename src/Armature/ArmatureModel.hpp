@@ -134,9 +134,48 @@ public:
     // end_pose_batch().
     void begin_pose_batch();
     void end_pose_batch();
-    // Whole-pose copy (4 floats/joint, xyzw) for the editor's pose undo.
-    std::vector<float> pose_snapshot() const { return mJointPose; }
+    // Whole-pose copy for the editor's pose undo: 4 floats/joint (xyzw) followed
+    // by the 3-float hips offset.
+    std::vector<float> pose_snapshot() const;
     void restore_pose(const std::vector<float>& snapshot);
+    // Render-space position of a joint in the rest (identity) pose.
+    Eigen::Vector3f joint_rest_world_pos(int jointIndex) const;
+
+    // --- Hips translation (ARMATURE_IK.md M5) -------------------------------
+    // The one translational part of a pose: an offset of the `hips` joint from
+    // its rest position, in render space (metres; +Y up, +X forward). Lets the
+    // pelvis be lowered/shifted while IK holds the feet. Zero by reset_pose().
+    int hips_joint() const { return mHipsJoint; }   // -1 if the rig has none
+    Eigen::Vector3f hips_offset() const {
+        return Eigen::Vector3f(mHipsOffset[0], mHipsOffset[1], mHipsOffset[2]);
+    }
+    void set_hips_offset(const Eigen::Vector3f& offset);
+
+    // --- Joint limits (ARMATURE_IK.md §5.6) ---------------------------------
+    // Limits are expressed in RIG axes (the joint's rotation relative to its
+    // parent, as it would read with the parent at rest), so they don't depend on
+    // each bone's local roll. Enforced on rotate_joint() (the gizmo) and by
+    // clamp_joint_to_limit(); set_joint_pose()/set_joint_world_rotation() never
+    // clamp, so saved poses load exactly and IK stays exact.
+    struct JointLimit {
+        enum class Kind { NONE, HINGE, CONE };
+        Kind kind = Kind::NONE;
+        // HINGE: rotation only about `axis` (rig space), angle in [minAngle, maxAngle].
+        float axis[3] = {0, 0, 1};
+        float minAngle = 0.0f, maxAngle = 0.0f;           // radians
+        // CONE: swing away from the rest bone direction up to `swing`, plus twist
+        // about the bone within [twistMin, twistMax].
+        float swing = 3.14159265f;                         // radians
+        float twistMin = -3.14159265f, twistMax = 3.14159265f;
+    };
+    void set_joint_limit(int jointIndex, const JointLimit& limit);
+    void clear_limits();
+    bool has_limits() const { return mHasLimits; }
+    bool limits_enabled() const { return mLimitsEnabled; }
+    void set_limits_enabled(bool on) { mLimitsEnabled = on; }
+    // Clamp one joint's current pose into its limit (no-op without a limit).
+    // Returns true if the pose changed. Ignores the enabled flag.
+    bool clamp_joint_to_limit(int jointIndex);
 
 private:
     // Interleaved vertex layout: pos(3) normal(3) joints(4) weights(4).
@@ -212,6 +251,16 @@ private:
     void pose_changed();   // recompute_skin() now, or mark dirty inside a batch
     int mBatchDepth = 0;
     bool mBatchDirty = false;
+
+    int mHipsJoint = -1, mHipsNode = -1;
+    float mHipsOffset[3] = {0, 0, 0};                 // render space
+    // Render-space → hips-parent-local (inverse of the parent's rest linear
+    // part). Valid because nothing above the hips is posable.
+    float mHipsParentInv[9] = {1,0,0, 0,1,0, 0,0,1};  // column-major 3x3
+
+    std::vector<JointLimit> mLimits;                  // per joint (empty = none)
+    bool mHasLimits = false;
+    bool mLimitsEnabled = true;
     void compute_node_worlds(std::vector<Eigen::Matrix4f>& world) const;
     void recompute_skin();
     void build_pickable_set();

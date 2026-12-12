@@ -222,6 +222,8 @@ std::vector<Pose> scan_poses(const std::filesystem::path& configPath) {
                 if (!jp.bone.empty()) p.joints.push_back(std::move(jp));
             }
         }
+        if (j.contains("hips") && j["hips"].is_array() && j["hips"].size() == 3)
+            for (int c = 0; c < 3; ++c) p.hips[c] = j["hips"][static_cast<size_t>(c)].get<float>();
         p.thumbPath = sibling_thumb(path);
         out.push_back(std::move(p));
     }
@@ -265,6 +267,7 @@ bool save_pose(const std::filesystem::path& configPath, const Pose& preset,
     j["joints"]  = nlohmann::json::array();
     for (const auto& p : preset.joints)
         j["joints"].push_back({{"bone", p.bone}, {"qx", p.qx}, {"qy", p.qy}, {"qz", p.qz}, {"qw", p.qw}});
+    j["hips"]    = {preset.hips[0], preset.hips[1], preset.hips[2]};
     return save_common(poses_root(configPath), preset.name, j, thumbPng);
 }
 

@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "format": "inkternity-armature-limits",
+  "_about": "Joint limits for the default armature (docs/design/ARMATURE_IK.md §5.6). Angles in degrees. Axes are RIG space at rest: +X forward, +Y up, left = -Z. hinge = rotation only about 'axis', within [min, max] (positive = flexion). cone = swing up to 'swing' away from the rest bone direction, plus twist about the bone within 'twist'. Bones not listed are unlimited. Deliberately generous: an over-tight limit is worse than none.",
+  "joints": {
+    "leftLowerArm":  { "type": "hinge", "axis": [0, -1, 0], "min": 0, "max": 150 },
+    "rightLowerArm": { "type": "hinge", "axis": [0,  1, 0], "min": 0, "max": 150 },
+    "leftLowerLeg":  { "type": "hinge", "axis": [0, 0, -1], "min": 0, "max": 150 },
+    "rightLowerLeg": { "type": "hinge", "axis": [0, 0, -1], "min": 0, "max": 150 },
+
+    "leftShoulder":  { "type": "cone", "swing": 35,  "twist": [-15, 15] },
+    "rightShoulder": { "type": "cone", "swing": 35,  "twist": [-15, 15] },
+    "leftUpperArm":  { "type": "cone", "swing": 170, "twist": [-100, 100] },
+    "rightUpperArm": { "type": "cone", "swing": 170, "twist": [-100, 100] },
+    "leftHand":      { "type": "cone", "swing": 90,  "twist": [-100, 100] },
+    "rightHand":     { "type": "cone", "swing": 90,  "twist": [-100, 100] },
+
+    "leftUpperLeg":  { "type": "cone", "swing": 130, "twist": [-70, 70] },
+    "rightUpperLeg": { "type": "cone", "swing": 130, "twist": [-70, 70] },
+    "leftFoot":      { "type": "cone", "swing": 60,  "twist": [-35, 35] },
+    "rightFoot":     { "type": "cone", "swing": 60,  "twist": [-35, 35] },
+
+    "spine":      { "type": "cone", "swing": 35, "twist": [-30, 30] },
+    "chest":      { "type": "cone", "swing": 35, "twist": [-30, 30] },
+    "upperChest": { "type": "cone", "swing": 35, "twist": [-30, 30] },
+    "neck":       { "type": "cone", "swing": 45, "twist": [-50, 50] },
+    "head":       { "type": "cone", "swing": 50, "twist": [-60, 60] }
+  }
+}

@@ -53,6 +53,7 @@ struct JointPose {
 struct Pose {
     std::string name;
     std::vector<JointPose> joints;  // only non-identity joints
+    float hips[3] = {0.0f, 0.0f, 0.0f};  // pelvis offset from rest (rig space, metres)
     std::string thumbPath;
 };
 

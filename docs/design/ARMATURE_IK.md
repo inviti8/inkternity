@@ -1,8 +1,10 @@
 # ARMATURE_IK.md — IK, joint limits, mirror and pose undo for the armature poser
 
-**Status:** IN PROGRESS (2026-12-11). **M1 done** — solver + `--armature-ik-selftest` pass on
-the bundled rig (2,400 solves, end error under 2 µm). **M2 built, needs in-app test** (Move
-tool). M3–M5 not started. Decisions in §4 are proposals to lock.
+**Status:** IN PROGRESS (2026-12-12). **M1 done** (solver + `--armature-ik-selftest`).
+**M2 done** — Move tool tested in-app by zynx (2026-12-12): "work well". **M3 + M5 built**
+(pose undo, mirror, joint limits, hips drag with planted feet — pulled forward at zynx's
+request); see §11 for what changed from the plan. **M4 not started.** Save format bumped to
+INFPNT000037 / 0.36.0 for the hips offset.
 **Owner:** Inkternity client.
 **Related:** [PHASE9.md](PHASE9.md) (the poser), [ARMATURE-SCHEMA.md](ARMATURE-SCHEMA.md) (rig
 ground truth), [PHASE9.5.md](PHASE9.5.md) (pose presets).
@@ -66,8 +68,9 @@ Everything needed is already CPU-side and GL-free:
    pushes the single component-swap entry.
 6. **Bundled rig first.** Chains resolve by canonical bone name, so clean re-exports work too;
    arbitrary user rigs are not a goal.
-7. **Pelvis translation is deferred to M5** because it is the only part that needs a save-format
-   bump.
+7. ~~Pelvis translation is deferred to M5.~~ **Built with M3 (2026-12-12)** at zynx's request
+   after testing M2: dragging the hips in the Move tool moves the pelvis while the feet stay
+   planted. It is the one part that needed a save-format bump (0.36.0).
 
 ## 5. Design
 
@@ -178,11 +181,12 @@ in `input_key_callback` while the editor is open; the stack dies with the modal.
   clamp + toggle. *(~2 days)*
 - **M4 — `solve_from_positions`.** The retarget API, exercised by loading a landmark JSON from
   disk via a dev flag. **Gate for the two AI docs.** *(~1.5–2 days)*
-- **M5 (optional) — pelvis translation.** A root offset in `Data` so the pelvis can be dragged
-  with feet held. Needs a save-format bump and must keep Eigen types out of the undo-tracked
-  struct (plain floats).
+- **M5 — pelvis translation (BUILT with M3).** `hipsX/Y/Z` in `ArmatureCanvasComponent::Data`
+  (plain floats, gated `>= 0.36.0`), `"hips"` in pose-preset JSON, `ArmatureModel::
+  set_hips_offset`, and `IK::move_hips` (holds the feet by re-solving both legs; the pelvis
+  stops where a leg would over-stretch).
 
-**Rough total M1–M4: ~6–7 days.** No file-version bump until M5.
+**Rough total M1–M4: ~6–7 days.**
 
 ## 9. Touch points
 - **New:** `src/Armature/ArmatureIK.{hpp,cpp}`,
@@ -201,3 +205,42 @@ in `input_key_callback` while the editor is open; the stack dies with the modal.
 6. Ctrl+Z steps back through drags, mirror and Reset Pose; Bake still produces one canvas undo.
 7. Save, reload, re-open: the IK-built pose round-trips exactly (it is plain joint rotations).
 8. Height at 1.40 m and 2.10 m: IK still reaches targets.
+
+## 11. As built — differences from the plan above (2026-12-12)
+
+- **The solver makes elbows and knees true hinges (supersedes the rotation recipe in §5.3).**
+  The triangle is still solved the same way, but the upper bone's rotation is now derived from
+  two demands — its direction, and its hinge axis square to the bend plane — and the mid joint
+  only flexes about that axis, 0–150°. So the swivel/pole is what sets upper-arm and thigh
+  twist, an IK result always satisfies the hinge limit, and a target too close to the root is
+  clamped at full flexion (`SolveResult::clamped`). The hinge axis is not authored: it is
+  `restUpperDir × flexDirection`, with the flex direction fixed in rig space (a hand swings
+  forward, +X; a foot swings back, −X). The default bend side for a straight limb is the
+  opposite of that, so arms now default to elbows straight back (the "slightly down" bias in
+  M1 was dropped because it twisted the upper arm on the first touch from a T-pose).
+- **Limits are authored in rig axes, not bone-local axes (refines §5.6).** A joint's pose is
+  read as `A · q · A⁻¹` (A = its rest world rotation), so the JSON says "hinge about −Z" or
+  "cone around the rest bone direction" without anyone needing to know a bone's roll. Schema:
+  `{"type":"hinge","axis":[x,y,z],"min":deg,"max":deg}` or
+  `{"type":"cone","swing":deg,"twist":[min,max]}`. Fingers, toes, jaw and hips are unlimited.
+- **Where limits apply.** Automatically only on the rotate gizmo (`rotate_joint`), behind the
+  "Joint limits" toggle. IK is hinge-correct by construction but does **not** clamp the
+  shoulder/hip ball joints — clamping there would pull the hand or foot off its target. Loading
+  a saved pose never clamps. `clamp_joint_to_limit` is public for M4's retarget.
+- **Consequence for the gizmo:** on an elbow or knee, only the part of a turn about the hinge
+  survives; forearm roll is posed on the hand (its twist range is ±100° for that reason).
+- **Mirror copies are body-relative (refines §5.7).** "L > R" / "R > L" mirror across the
+  pelvis's own centre plane, so they are correct on a turned figure. "Flip" mirrors the whole
+  pose in rig space, pelvis and hips offset included. All three work on rotations *from rest*,
+  which sidesteps differences in left/right bone roll.
+- **Undo** stores whole-pose snapshots (joint rotations + hips offset), one per drag, pushed
+  only if the drag changed something; it uses the app's remappable Undo/Redo keys and has
+  buttons in the Pose tab.
+- **Self-test coverage** now includes hinge validity of every solve, limits on gizmo turns,
+  the hips move (reachable and over-reach), all three mirror modes including a turned figure,
+  and snapshot/restore of the hips offset.
+
+### Still open
+- The cone values in the limits file are first guesses and need artist tuning.
+- Rotating the pelvis does not yet hold the feet (only moving it does).
+- Hands are not pinned during a hips move; they travel with the body.

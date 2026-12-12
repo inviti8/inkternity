@@ -58,6 +58,10 @@ public:
         // which one is decided by the loader at edit time (ArmatureModel::is_static).
         NetworkingObjects::NetObjID modelResourceId{};
         std::vector<PoseEntry> pose;         // only non-identity joints
+        // Pelvis translation (0.36.0+, ARMATURE_IK.md M5): the hips joint's offset
+        // from rest in rig space (metres; +X forward, +Y up). Plain floats — no
+        // Eigen in undo-tracked data.
+        float hipsX = 0.0f, hipsY = 0.0f, hipsZ = 0.0f;
 
         // Orbit camera (matches Armature::OrbitCamera).
         float camYaw = 0.0f, camPitch = 0.0f, camDist = 3.0f;

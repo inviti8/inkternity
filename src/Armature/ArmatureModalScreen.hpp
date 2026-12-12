@@ -149,6 +149,22 @@ private:
     bool mIkSwivel = false;       // true = dragging the mid joint (pole), not the end
     float mIkNdcZ = 0.0f;         // depth plane of the drag (the grabbed joint's NDC z)
     Eigen::Vector2f mIkGrabOffset = Eigen::Vector2f::Zero();  // cursor − joint, screen px
+    // Hips drag (ARMATURE_IK.md M5): in the Move tool the pelvis dot moves the
+    // pelvis while both feet stay where they were when the drag began.
+    bool mIkHips = false;
+    Armature::IK::PlantedFeet mPlantedFeet;
+
+    // In-editor pose undo (ARMATURE_IK.md §5.8): whole-pose snapshots, separate
+    // from the canvas undo (Bake still pushes its single component entry).
+    static constexpr size_t POSE_UNDO_MAX = 64;
+    std::vector<std::vector<float>> mPoseUndo, mPoseRedo;
+    std::vector<float> mDragStartPose;   // pose at mouse-down; empty = no drag pending
+    void push_pose_undo();               // record the current pose before a discrete edit
+    void pose_undo();
+    void pose_redo();
+    void mirror_pose(Armature::IK::MirrorMode mode);
+    bool mLimitsOn = true;               // joint limits on interactive rotation
+
     // Screen point → render-space point on the constant-depth plane `ndcZ`.
     bool unproject_at_depth(float sx, float sy, float ndcZ, Eigen::Vector3f& out) const;
 

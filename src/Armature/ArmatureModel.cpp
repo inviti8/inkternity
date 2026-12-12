@@ -1,4 +1,5 @@
 #include "ArmatureModel.hpp"
+#include "ArmatureIK.hpp"
 
 #include <Helpers/Logger.hpp>
 
@@ -8,6 +9,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
@@ -256,6 +258,29 @@ bool ArmatureModel::load_from_memory(const void* data, size_t size, std::string&
         compute_node_worlds(world);
         const Eigen::Matrix4f meshInv = world[meshNodeIdx].inverse();
         std::memcpy(mMeshWorldInv.data(), meshInv.data(), 16 * sizeof(float));
+    }
+
+    // Hips translation support: find the hips joint and cache the map from render
+    // space into its parent's frame (rest; nothing above the hips is posable).
+    mHipsJoint = mHipsNode = -1;
+    mHipsOffset[0] = mHipsOffset[1] = mHipsOffset[2] = 0.0f;
+    mLimits.clear();
+    mHasLimits = false;
+    for (int j = 0; j < mJointCount; ++j) {
+        std::string n;
+        for (char c : mJointNames[j])
+            if (!std::isspace(static_cast<unsigned char>(c)))
+                n += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (n == "hips") { mHipsJoint = j; mHipsNode = mJointToNode[j]; break; }
+    }
+    if (mHipsNode >= 0) {
+        Eigen::Matrix3f inv = Eigen::Matrix3f::Identity();
+        const int parent = mNodes[mHipsNode].parent;
+        const Eigen::Matrix3f lin = (parent >= 0)
+            ? Eigen::Matrix3f(node_render_matrix(parent, false).block<3, 3>(0, 0))
+            : Eigen::Matrix3f(Eigen::Map<const Eigen::Matrix4f>(mMeshWorldInv.data()).block<3, 3>(0, 0));
+        if (std::abs(lin.determinant()) > 1e-12f) inv = lin.inverse();
+        std::memcpy(mHipsParentInv, inv.data(), 9 * sizeof(float));
     }
 
     build_pickable_set();
@@ -594,6 +619,15 @@ Eigen::Matrix4f ArmatureModel::node_local_matrix(int nodeIndex, bool withPose) c
     m(0, 3) = n.t[0] * hs;
     m(1, 3) = n.t[1] * hs;
     m(2, 3) = n.t[2] * hs;
+    // Hips translation (the only translational pose DOF): a render-space offset,
+    // brought into the hips' parent frame.
+    if (withPose && nodeIndex == mHipsNode) {
+        const Eigen::Vector3f local = Eigen::Map<const Eigen::Matrix3f>(mHipsParentInv) *
+                                      Eigen::Vector3f(mHipsOffset[0], mHipsOffset[1], mHipsOffset[2]);
+        m(0, 3) += local.x();
+        m(1, 3) += local.y();
+        m(2, 3) += local.z();
+    }
     return m;
 }
 
@@ -648,6 +682,13 @@ void ArmatureModel::rotate_joint(int jointIndex, const Eigen::Quaternionf& delta
     float* p = &mJointPose[static_cast<size_t>(jointIndex) * 4];
     const Eigen::Quaternionf nq = (Eigen::Quaternionf(p[3], p[0], p[1], p[2]) * deltaLocal).normalized();
     p[0] = nq.x(); p[1] = nq.y(); p[2] = nq.z(); p[3] = nq.w();
+    // Interactive rotation is the one place limits are enforced automatically.
+    if (mLimitsEnabled && mHasLimits) {
+        ++mBatchDepth;                 // clamp + this edit = one skin refresh
+        clamp_joint_to_limit(jointIndex);
+        --mBatchDepth;
+        mBatchDirty = false;
+    }
     pose_changed();
 }
 
@@ -664,6 +705,7 @@ void ArmatureModel::reset_pose() {
         float* p = &mJointPose[static_cast<size_t>(j) * 4];
         p[0] = p[1] = p[2] = 0.0f; p[3] = 1.0f;
     }
+    mHipsOffset[0] = mHipsOffset[1] = mHipsOffset[2] = 0.0f;
     pose_changed();
 }
 
@@ -696,10 +738,102 @@ void ArmatureModel::end_pose_batch() {
     }
 }
 
+std::vector<float> ArmatureModel::pose_snapshot() const {
+    std::vector<float> s = mJointPose;
+    s.insert(s.end(), mHipsOffset, mHipsOffset + 3);
+    return s;
+}
+
 void ArmatureModel::restore_pose(const std::vector<float>& snapshot) {
-    if (snapshot.size() != mJointPose.size()) return;
-    mJointPose = snapshot;
+    if (snapshot.size() != mJointPose.size() + 3) return;
+    std::copy(snapshot.begin(), snapshot.end() - 3, mJointPose.begin());
+    std::copy(snapshot.end() - 3, snapshot.end(), mHipsOffset);
     pose_changed();
+}
+
+Eigen::Vector3f ArmatureModel::joint_rest_world_pos(int jointIndex) const {
+    if (jointIndex < 0 || jointIndex >= mJointCount) return Eigen::Vector3f::Zero();
+    return node_render_matrix(mJointToNode[jointIndex], false).col(3).head<3>();
+}
+
+void ArmatureModel::set_hips_offset(const Eigen::Vector3f& offset) {
+    if (mHipsNode < 0 || !offset.allFinite()) return;
+    mHipsOffset[0] = offset.x(); mHipsOffset[1] = offset.y(); mHipsOffset[2] = offset.z();
+    pose_changed();
+}
+
+// --- Joint limits (ARMATURE_IK.md §5.6) -------------------------------------
+
+void ArmatureModel::set_joint_limit(int jointIndex, const JointLimit& limit) {
+    if (jointIndex < 0 || jointIndex >= mJointCount) return;
+    if (mLimits.empty()) mLimits.assign(static_cast<size_t>(mJointCount), JointLimit{});
+    mLimits[static_cast<size_t>(jointIndex)] = limit;
+    if (limit.kind != JointLimit::Kind::NONE) mHasLimits = true;
+}
+
+void ArmatureModel::clear_limits() {
+    mLimits.clear();
+    mHasLimits = false;
+}
+
+namespace {
+// Split q into swing * twist, twist being the part about unit `axis`. Returns the
+// twist's signed angle in (-pi, pi].
+float twist_angle_about(const Eigen::Quaternionf& qIn, const Eigen::Vector3f& axis,
+                        Eigen::Quaternionf& swingOut) {
+    Eigen::Quaternionf q = qIn;
+    if (q.w() < 0.0f) q.coeffs() = -q.coeffs();           // shortest arc
+    const float proj = q.vec().dot(axis);
+    const float n = std::sqrt(proj * proj + q.w() * q.w());
+    if (n < 1e-6f) {                                       // 180° swing: twist undefined
+        swingOut = q;
+        return 0.0f;
+    }
+    const Eigen::Quaternionf twist(q.w() / n, axis.x() * proj / n, axis.y() * proj / n,
+                                   axis.z() * proj / n);
+    swingOut = (q * twist.conjugate()).normalized();
+    return 2.0f * std::atan2(proj / n, q.w() / n);
+}
+}  // namespace
+
+bool ArmatureModel::clamp_joint_to_limit(int jointIndex) {
+    if (jointIndex < 0 || jointIndex >= mJointCount || mLimits.empty()) return false;
+    const JointLimit& lim = mLimits[static_cast<size_t>(jointIndex)];
+    if (lim.kind == JointLimit::Kind::NONE) return false;
+
+    // Pose in rig axes: P = A q A^-1, A = the joint's rest world rotation.
+    const Eigen::Quaternionf A = joint_rest_world_rotation(jointIndex);
+    float* p = &mJointPose[static_cast<size_t>(jointIndex) * 4];
+    const Eigen::Quaternionf q(p[3], p[0], p[1], p[2]);
+    const Eigen::Quaternionf P = (A * q * A.conjugate()).normalized();
+
+    Eigen::Quaternionf out;
+    if (lim.kind == JointLimit::Kind::HINGE) {
+        const Eigen::Vector3f h = Eigen::Vector3f(lim.axis[0], lim.axis[1], lim.axis[2]).normalized();
+        Eigen::Quaternionf swing;
+        const float ang = twist_angle_about(P, h, swing);
+        out = Eigen::Quaternionf(Eigen::AngleAxisf(std::clamp(ang, lim.minAngle, lim.maxAngle), h));
+    } else {
+        // Twist axis = the bone's own direction at rest (Blender bones run along
+        // local +Y — verified for this rig by --armature-ik-selftest).
+        const Eigen::Vector3f e = (A * Eigen::Vector3f::UnitY()).normalized();
+        Eigen::Quaternionf swing;
+        const float tw = twist_angle_about(P, e, swing);
+        const Eigen::Quaternionf twist(
+            Eigen::AngleAxisf(std::clamp(tw, lim.twistMin, lim.twistMax), e));
+        Eigen::AngleAxisf sw(swing);
+        float sAng = sw.angle();
+        Eigen::Vector3f sAxis = sw.axis();
+        if (sAng > 3.14159265f) { sAng = 2.0f * 3.14159265f - sAng; sAxis = -sAxis; }
+        const Eigen::Quaternionf swingC(Eigen::AngleAxisf(std::min(sAng, lim.swing), sAxis));
+        out = swingC * twist;
+    }
+    if (out.angularDistance(P) < 1e-5f) return false;
+
+    const Eigen::Quaternionf nq = (A.conjugate() * out * A).normalized();
+    p[0] = nq.x(); p[1] = nq.y(); p[2] = nq.z(); p[3] = nq.w();
+    pose_changed();
+    return true;
 }
 
 Eigen::Matrix4f ArmatureModel::node_render_matrix(int nodeIndex, bool withPose) const {
@@ -1158,6 +1292,7 @@ ArmatureModel* default_model() {
         Logger::get().log("WORLDFATAL", "Armature GL upload failed: " + err);
         return nullptr;
     }
+    IK::load_bundled_limits(model);   // joint limits sidecar (ARMATURE_IK.md §5.6)
     ready = true;
     return &model;
 }

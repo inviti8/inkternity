@@ -179,6 +179,10 @@ void ArmatureModalScreen::save_pose_preset() {
             p.joints.push_back(std::move(jp));
         }
     }
+    {
+        const Eigen::Vector3f hips = mModel->hips_offset();
+        p.hips[0] = hips.x(); p.hips[1] = hips.y(); p.hips[2] = hips.z();
+    }
     // Thumbnail = the posed figure under the current view.
     std::optional<std::vector<uint8_t>> thumb;
     std::vector<uint8_t> rgba;
@@ -197,11 +201,47 @@ void ArmatureModalScreen::save_pose_preset() {
 
 void ArmatureModalScreen::apply_pose_preset(const ArmaturePresets::Pose& p) {
     if (!mModel) return;
+    push_pose_undo();
+    mModel->begin_pose_batch();
     mModel->reset_pose();
     for (const auto& jp : p.joints) {
         const int j = mModel->find_joint(jp.bone);
         if (j >= 0) mModel->set_joint_pose(j, Eigen::Quaternionf(jp.qw, jp.qx, jp.qy, jp.qz));
     }
+    mModel->set_hips_offset(Eigen::Vector3f(p.hips[0], p.hips[1], p.hips[2]));
+    mModel->end_pose_batch();
+    request_redraw();
+}
+
+// --- In-editor pose undo (ARMATURE_IK.md §5.8) ------------------------------
+
+void ArmatureModalScreen::push_pose_undo() {
+    if (!mModel || mModel->is_static()) return;
+    mPoseUndo.push_back(mModel->pose_snapshot());
+    if (mPoseUndo.size() > POSE_UNDO_MAX) mPoseUndo.erase(mPoseUndo.begin());
+    mPoseRedo.clear();
+}
+
+void ArmatureModalScreen::pose_undo() {
+    if (!mModel || mPoseUndo.empty()) return;
+    mPoseRedo.push_back(mModel->pose_snapshot());
+    mModel->restore_pose(mPoseUndo.back());
+    mPoseUndo.pop_back();
+    request_redraw();
+}
+
+void ArmatureModalScreen::pose_redo() {
+    if (!mModel || mPoseRedo.empty()) return;
+    mPoseUndo.push_back(mModel->pose_snapshot());
+    mModel->restore_pose(mPoseRedo.back());
+    mPoseRedo.pop_back();
+    request_redraw();
+}
+
+void ArmatureModalScreen::mirror_pose(Armature::IK::MirrorMode mode) {
+    if (!mModel || mModel->is_static()) return;
+    push_pose_undo();
+    Armature::IK::mirror_pose(*mModel, mode);
     request_redraw();
 }
 
@@ -295,6 +335,8 @@ ArmatureModalScreen::ArmatureModalScreen(MainProgram& m, std::unique_ptr<Screen>
                 owned->upload_gl(err)) {
                 mOwnedModel = std::move(owned);
                 mModel = mOwnedModel.get();
+                // A re-export of our rig uses the same bone names → same limits.
+                Armature::IK::load_bundled_limits(*mModel);
             } else {
                 Logger::get().log("USERINFO", "Armature: embedded model failed to load: " + err);
             }
@@ -325,6 +367,8 @@ ArmatureModalScreen::ArmatureModalScreen(MainProgram& m, std::unique_ptr<Screen>
         const int j = mModel->find_joint(pe.bone);
         if (j >= 0) mModel->set_joint_pose(j, Eigen::Quaternionf(pe.qw, pe.qx, pe.qy, pe.qz));
     }
+    mModel->set_hips_offset(Eigen::Vector3f(d.hipsX, d.hipsY, d.hipsZ));
+    mModel->set_limits_enabled(mLimitsOn);   // the default rig is a shared singleton
     // Seed customization.
     mHeight = d.height;
     mModel->set_height(mHeight);
@@ -456,7 +500,10 @@ void ArmatureModalScreen::update() {
 void ArmatureModalScreen::input_global_back_button_callback() { mWantExit = true; }
 
 void ArmatureModalScreen::input_key_callback(const InputManager::KeyCallbackArgs& k) {
-    if (k.down && k.key == InputManager::KEY_GENERIC_ESCAPE) mWantExit = true;
+    if (!k.down) return;
+    if (k.key == InputManager::KEY_GENERIC_ESCAPE) mWantExit = true;
+    else if (k.key == InputManager::KEY_UNDO) pose_undo();
+    else if (k.key == InputManager::KEY_REDO) pose_redo();
 }
 
 void ArmatureModalScreen::input_mouse_button_callback(const InputManager::MouseButtonCallbackArgs& b) {
@@ -465,6 +512,16 @@ void ArmatureModalScreen::input_mouse_button_callback(const InputManager::MouseB
         mOrbiting = mPanning = mZooming = mJointRotating = false;
         mActiveAxis = -1;
         mIkChain = -1;
+        mIkHips = false;
+        // One undo step per drag, and only if the drag changed the pose.
+        if (!mDragStartPose.empty() && mModel) {
+            if (mModel->pose_snapshot() != mDragStartPose) {
+                mPoseUndo.push_back(std::move(mDragStartPose));
+                if (mPoseUndo.size() > POSE_UNDO_MAX) mPoseUndo.erase(mPoseUndo.begin());
+                mPoseRedo.clear();
+            }
+        }
+        mDragStartPose.clear();
         return;
     }
     // Only orbit/pose when the press is inside the 3D viewport square. This blocks
@@ -478,6 +535,8 @@ void ArmatureModalScreen::input_mouse_button_callback(const InputManager::MouseB
             return;
     }
     const bool shift = main.input.key(InputManager::KEY_GENERIC_LSHIFT).held;
+    if (b.button == MB::LEFT && !shift && mModel && !mModel->is_static())
+        mDragStartPose = mModel->pose_snapshot();
     if (b.button == MB::LEFT && !shift) {
         // 1) An axis gizmo dot of the current selection → rotate that axis.
         if (mSelectedJoint >= 0) {
@@ -514,15 +573,22 @@ void ArmatureModalScreen::input_mouse_button_callback(const InputManager::MouseB
                 const Armature::IK::Chain* c = set.chain_for_end(hit);
                 const bool swivel = (c == nullptr);
                 if (!c) c = set.chain_for_mid(hit);
+                const bool hips = (hit == mModel->hips_joint());
                 float jx, jy;
-                if (c && project_joint(hit, jx, jy)) {
+                if ((c || hips) && project_joint(hit, jx, jy)) {
                     const Eigen::Vector4f clip = mCamera.view_proj(1.0f) *
                         mModel->joint_world_pos(hit).homogeneous();
                     if (clip.w() > 1e-5f) {
-                        mIkChain = static_cast<int>(c - set.chains.data());
-                        mIkSwivel = swivel;
                         mIkNdcZ = clip.z() / clip.w();
                         mIkGrabOffset = Eigen::Vector2f(b.pos.x() - jx, b.pos.y() - jy);
+                        if (hips) {
+                            // Pelvis: move it, keeping both feet where they are now.
+                            mIkHips = true;
+                            mPlantedFeet = Armature::IK::capture_feet(*mModel, set);
+                        } else {
+                            mIkChain = static_cast<int>(c - set.chains.data());
+                            mIkSwivel = swivel;
+                        }
                     }
                 }
             }
@@ -557,6 +623,13 @@ void ArmatureModalScreen::input_mouse_motion_callback(const InputManager::MouseM
             mModel->rotate_joint(mSelectedJoint,
                                  Eigen::Quaternionf(Eigen::AngleAxisf(angle * sgn, unit)));
             mDragLastVec = cur;
+            request_redraw();
+        }
+    } else if (mIkHips && mModel) {
+        Eigen::Vector3f p;
+        if (unproject_at_depth(m.pos.x() - mIkGrabOffset.x(), m.pos.y() - mIkGrabOffset.y(),
+                               mIkNdcZ, p)) {
+            Armature::IK::move_hips(*mModel, ik_chains(), p, mPlantedFeet);
             request_redraw();
         }
     } else if (mIkChain >= 0 && mModel) {
@@ -754,12 +827,47 @@ void ArmatureModalScreen::gui_layout_run() {
                     if (mPoseTool == PoseTool::MOVE) {
                         text_label(gui, "Drag a hand or foot to move it.");
                         text_label(gui, "Drag an elbow or knee to swivel.");
+                        text_label(gui, "Drag the hips: feet stay planted.");
                     } else {
                         text_label(gui, "then a colored axis ring to rotate.");
                     }
+                    auto row = [&](const std::function<void()>& content) {
+                        CLAY_AUTO_ID({
+                            .layout = {
+                                .sizing = {.width = CLAY_SIZING_GROW(0)},
+                                .childGap = gui.io.theme->childGap1,
+                                .layoutDirection = CLAY_LEFT_TO_RIGHT,
+                            },
+                        }) { content(); }
+                    };
+                    // Pose undo (also on the app's Undo/Redo keys while the editor is open).
+                    row([&] {
+                        text_button(gui, "arm pose undo", "Undo",
+                                    {.wide = true, .onClick = [this] { pose_undo(); }});
+                        text_button(gui, "arm pose redo", "Redo",
+                                    {.wide = true, .onClick = [this] { pose_redo(); }});
+                    });
+                    // Mirror: copy one side onto the other, or swap the whole pose.
+                    text_label(gui, "Mirror (figure's left / right):");
+                    row([&] {
+                        using MM = Armature::IK::MirrorMode;
+                        text_button(gui, "arm mirror l2r", "L > R",
+                                    {.wide = true, .onClick = [this] { mirror_pose(MM::LEFT_TO_RIGHT); }});
+                        text_button(gui, "arm mirror r2l", "R > L",
+                                    {.wide = true, .onClick = [this] { mirror_pose(MM::RIGHT_TO_LEFT); }});
+                        text_button(gui, "arm mirror flip", "Flip",
+                                    {.wide = true, .onClick = [this] { mirror_pose(MM::FLIP); }});
+                    });
+                    text_button(gui, "armature limits",
+                                mLimitsOn ? "Joint limits: On" : "Joint limits: Off",
+                                {.isSelected = mLimitsOn, .wide = true, .onClick = [this] {
+                                    mLimitsOn = !mLimitsOn;
+                                    if (mModel) mModel->set_limits_enabled(mLimitsOn);
+                                    request_redraw();
+                                }});
                     text_button(gui, "armature reset pose", "Reset Pose",
                                 {.wide = true, .onClick = [this] {
-                                    if (mModel) { mModel->reset_pose(); request_redraw(); }
+                                    if (mModel) { push_pose_undo(); mModel->reset_pose(); request_redraw(); }
                                 }});
                     // PHASE9.5 — save/load named poses (app-level, by bone name).
                     text_label(gui, "Pose presets:");
@@ -1054,6 +1162,9 @@ void ArmatureModalScreen::draw(SkCanvas* canvas) {
                 if (project_joint(c.end, sx, sy)) canvas->drawCircle(sx, sy, 6.0f * scale, ik);
                 if (project_joint(c.mid, sx, sy)) canvas->drawCircle(sx, sy, 4.5f * scale, ik);
             }
+            float hx, hy;
+            if (mModel->hips_joint() >= 0 && project_joint(mModel->hips_joint(), hx, hy))
+                canvas->drawCircle(hx, hy, 6.0f * scale, ik);
         }
         if (mSelectedJoint >= 0) {
             float cx, cy;
@@ -1155,6 +1266,10 @@ void ArmatureModalScreen::do_bake() {
             pe.qx = q.x(); pe.qy = q.y(); pe.qz = q.z(); pe.qw = q.w();
             comp.d.pose.push_back(std::move(pe));
         }
+    }
+    {
+        const Eigen::Vector3f hips = mModel->hips_offset();
+        comp.d.hipsX = hips.x(); comp.d.hipsY = hips.y(); comp.d.hipsZ = hips.z();
     }
     comp.set_raster(std::move(rgba), DIM);
 

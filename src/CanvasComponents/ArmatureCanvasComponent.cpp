@@ -23,14 +23,14 @@ void ArmatureCanvasComponent::save(cereal::PortableBinaryOutputArchive& a) const
       d.camYaw, d.camPitch, d.camDist, d.camTx, d.camTy, d.camTz,
       d.lightAz, d.lightEl, d.lightInt, d.lightAmb, d.lightSky,
       d.rasterDim, d.rasterRGBA, d.height, d.materialColors, d.shapeSliders,
-      d.fovDeg, d.ortho, d.modelResourceId);
+      d.fovDeg, d.ortho, d.modelResourceId, d.hipsX, d.hipsY, d.hipsZ);
 }
 void ArmatureCanvasComponent::load(cereal::PortableBinaryInputArchive& a) {
     a(d.rigId, d.pose,
       d.camYaw, d.camPitch, d.camDist, d.camTx, d.camTy, d.camTz,
       d.lightAz, d.lightEl, d.lightInt, d.lightAmb, d.lightSky,
       d.rasterDim, d.rasterRGBA, d.height, d.materialColors, d.shapeSliders,
-      d.fovDeg, d.ortho, d.modelResourceId);
+      d.fovDeg, d.ortho, d.modelResourceId, d.hipsX, d.hipsY, d.hipsZ);
     cachedImage_ = nullptr;
 }
 
@@ -58,6 +58,7 @@ void ArmatureCanvasComponent::save_file(cereal::PortableBinaryOutputArchive& a) 
     a(d.shapeSliders);    // M5.1c (0.24.0+)
     a(d.fovDeg, d.ortho); // M6 camera lens (0.25.0+)
     a(d.modelResourceId); // M7 embedded external model (0.26.0+)
+    a(d.hipsX, d.hipsY, d.hipsZ); // ARMATURE_IK M5 pelvis translation (0.36.0+)
 }
 void ArmatureCanvasComponent::load_file(cereal::PortableBinaryInputArchive& a, VersionNumber version) {
     // PHASE9 (INFPNT000022 / 0.21.0): the armature type was introduced whole, so
@@ -78,6 +79,8 @@ void ArmatureCanvasComponent::load_file(cereal::PortableBinaryInputArchive& a, V
         a(d.fovDeg, d.ortho);
     if (version >= VersionNumber(0, 26, 0))  // M7: embedded external model id
         a(d.modelResourceId);
+    if (version >= VersionNumber(0, 36, 0))  // ARMATURE_IK M5: pelvis translation
+        a(d.hipsX, d.hipsY, d.hipsZ);
     cachedImage_ = nullptr;
 }
 

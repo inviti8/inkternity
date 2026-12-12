@@ -42,6 +42,7 @@ VersionNumber header_to_version_number(const std::string& header) {
         m["INFPNT000034"] = VersionNumber(0, 33, 0); // ANIMATED_IMPORTS: SKELETAL gains playMode (AUTO / on-touch)
         m["INFPNT000035"] = VersionNumber(0, 34, 0); // VECTOR_ERASER/waypoint fix: marker→node linkage block (indices) so skins survive save/load
         m["INFPNT000036"] = VersionNumber(0, 35, 0); // WAYPOINT_BUTTON_TRANSFORM: per-waypoint nav-button buttonPos/buttonPosCustom/buttonScale
+        m["INFPNT000037"] = VersionNumber(0, 36, 0); // ARMATURE_IK M5: ARMATURE gains the hips offset (pelvis translation with planted feet)
     }
     auto it = m.find(header);
     if(it == m.end())
