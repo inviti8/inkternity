@@ -1,0 +1,96 @@
+# Pose helper release (docs/design/ARMATURE_PHOTO_POSE.md).
+#
+# Freezes tools/pose_helper into a one-folder executable on each desktop
+# platform and publishes the three archives on a `pose-helper-v<version>`
+# GitHub Release. Inkternity downloads the archive matching
+# Armature::PoseHelper::PINNED_VERSION on first use of "Pose from Image".
+#
+# Separate from build-installers.yml on purpose: the helper changes rarely and
+# is versioned on its own. Tag `pose-helper-v1.0.0` (does not match that
+# workflow's `v*` trigger). The tag's version must equal HELPER_VERSION in
+# tools/pose_helper/pose_helper.py.
+
+name: Build pose helper
+
+on:
+  push:
+    tags: [ 'pose-helper-v*' ]
+  workflow_dispatch: {}
+
+permissions:
+  contents: write  # publish the release
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            asset: windows-x64
+          - os: macos-15
+            asset: macos-arm64
+          # Oldest supported runner, so the frozen build runs on older glibc too.
+          - os: ubuntu-22.04
+            asset: linux-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Freeze
+        working-directory: tools/pose_helper
+        run: uv run --python 3.12 --group build python build.py
+
+      - name: Smoke test (starts, and reports "no figure" on a blank image)
+        working-directory: tools/pose_helper
+        shell: bash
+        run: |
+          ./dist/pose_helper/pose_helper --version
+          uv run --python 3.12 python -c "import numpy, cv2; cv2.imwrite('blank.png', numpy.full((256, 256, 3), 255, numpy.uint8))"
+          set +e
+          ./dist/pose_helper/pose_helper --image blank.png --out blank.json
+          rc=$?
+          set -e
+          cat blank.json
+          test "$rc" = "2"
+
+      - name: Check the archive name matches the platform
+        working-directory: tools/pose_helper
+        shell: bash
+        run: ls -la dist && ls dist/inkternity-pose-helper-*-${{ matrix.asset }}.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pose-helper-${{ matrix.asset }}
+          path: tools/pose_helper/dist/inkternity-pose-helper-*.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/pose-helper-v')
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag must match HELPER_VERSION
+        run: |
+          want="${GITHUB_REF_NAME#pose-helper-v}"
+          have="$(sed -n 's/^HELPER_VERSION = "\(.*\)"/\1/p' tools/pose_helper/pose_helper.py)"
+          echo "tag=$want script=$have"
+          test "$want" = "$have"
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v1
+        with:
+          name: Pose helper ${{ github.ref_name }}
+          body: |
+            Support download for Inkternity's "Pose from Image" (armature editor).
+            Inkternity fetches this automatically; there is nothing to install by hand.
+          files: dist/*.tar.gz
+          prerelease: true

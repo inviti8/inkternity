@@ -26,6 +26,9 @@
 #include <Helpers/ConvertVec.hpp>
 #include <Helpers/Logger.hpp>
 
+#include <SDL3/SDL_dialog.h>
+#include <chrono>
+
 #include <include/core/SkBitmap.h>
 #include <include/core/SkCanvas.h>
 #include <include/core/SkColor.h>
@@ -486,7 +489,111 @@ int ArmatureModalScreen::pick_joint(float mouseX, float mouseY) const {
     return best;
 }
 
+// --- Pose from image ---------------------------------------------------------
+
+namespace {
+const SDL_DialogFileFilter kPhotoFilters[] = {{"Image", "png;jpg;jpeg;webp;bmp"}, {"Any File", "*"}};
+
+// May run on any thread, possibly after the editor closed: touch only the box.
+void SDLCALL photo_dialog_callback(void* userData, const char* const* fileList, int /*filter*/) {
+    auto* boxPtr = static_cast<std::shared_ptr<ArmatureModalScreen::PhotoPick>*>(userData);
+    if (fileList && *fileList) {
+        std::lock_guard<std::mutex> lock((*boxPtr)->mutex);
+        const std::string s(*fileList);   // SDL gives UTF-8
+        (*boxPtr)->path = std::filesystem::path(std::u8string(s.begin(), s.end()));
+        (*boxPtr)->ready = true;
+    }
+    delete boxPtr;
+}
+}  // namespace
+
+void ArmatureModalScreen::set_photo_status(const std::string& text) {
+    if (mPhotoStatus == text) return;
+    mPhotoStatus = text;
+    main.g.gui.set_to_layout();
+}
+
+void ArmatureModalScreen::pose_from_image_clicked() {
+    if (mPhotoState != PhotoState::IDLE || !mModel || mModel->is_static()) return;
+    set_photo_status("");
+    SDL_ShowOpenFileDialog(photo_dialog_callback, new std::shared_ptr<PhotoPick>(mPhotoPick),
+                           main.window.sdlWindow, kPhotoFilters, 2, nullptr, false);
+}
+
+void ArmatureModalScreen::start_photo_detect() {
+    mPhotoState = PhotoState::DETECTING;
+    set_photo_status("Finding the figure...");
+    mPhotoJob = std::async(std::launch::async,
+        [bin = mPoseHelper->binary_path(), out = mPoseHelper->new_result_path(), img = mPhotoImage] {
+            return Armature::PoseHelper::detect(bin, out, img);
+        });
+}
+
+void ArmatureModalScreen::poll_photo_pose() {
+    if (mPhotoState == PhotoState::IDLE) {
+        std::filesystem::path picked;
+        {
+            std::lock_guard<std::mutex> lock(mPhotoPick->mutex);
+            if (!mPhotoPick->ready) return;
+            mPhotoPick->ready = false;
+            picked = std::move(mPhotoPick->path);
+        }
+        if (!mModel || mModel->is_static()) return;
+        mPhotoImage = std::move(picked);
+        if (!mPoseHelper) mPoseHelper = std::make_unique<Armature::PoseHelper>(main.conf.configPath);
+        if (mPoseHelper->probe() == Armature::PoseHelper::State::READY) {
+            start_photo_detect();
+        } else if (mPoseHelper->start_install()) {
+            mPhotoState = PhotoState::INSTALLING;
+            set_photo_status("Downloading the pose helper (one time)... 0%");
+        } else {
+            set_photo_status(mPoseHelper->last_error());
+        }
+        return;
+    }
+
+    if (mPhotoState == PhotoState::INSTALLING) {
+        using PH = Armature::PoseHelper;
+        mPoseHelper->poll_install();
+        if (mPoseHelper->state() == PH::State::READY) {
+            start_photo_detect();
+        } else if (mPoseHelper->state() == PH::State::INSTALL_FAILED) {
+            mPhotoState = PhotoState::IDLE;
+            set_photo_status(mPoseHelper->last_error());
+        } else if (mPoseHelper->stage() == PH::Stage::EXTRACTING) {
+            set_photo_status("Setting up the pose helper...");
+        } else {
+            const int pct = static_cast<int>(mPoseHelper->progress() / 0.8f * 100.0f);
+            set_photo_status("Downloading the pose helper (one time)... " + std::to_string(pct) + "%");
+        }
+        return;
+    }
+
+    // DETECTING
+    if (!mPhotoJob.valid()) { mPhotoState = PhotoState::IDLE; return; }
+    if (mPhotoJob.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+    const Armature::PoseHelper::Detection det = mPhotoJob.get();
+    mPhotoState = PhotoState::IDLE;
+    using DS = Armature::PoseHelper::Detection::Status;
+    if (det.status == DS::NO_FIGURE) {
+        set_photo_status("No figure found. Photos of one clearly visible person work best.");
+        return;
+    }
+    if (det.status != DS::OK || !mModel || mModel->is_static()) {
+        set_photo_status(det.error.empty() ? "Could not pose from that image." : det.error);
+        return;
+    }
+    push_pose_undo();
+    Armature::IK::RetargetOptions opts;
+    opts.applyLimits = mLimitsOn;
+    const Armature::IK::RetargetResult rr = Armature::IK::solve_from_positions(*mModel, det.targets, opts);
+    request_redraw();
+    set_photo_status(rr.groups >= 9 ? "Posed from image."
+                                    : "Posed from image (parts of the figure were not visible).");
+}
+
 void ArmatureModalScreen::update() {
+    poll_photo_pose();
     if (mWantExit && !mExitQueued) {
         mExitQueued = true;
         // Deferred screen swap: return the screen we replaced; `self` (this modal)
@@ -869,6 +976,11 @@ void ArmatureModalScreen::gui_layout_run() {
                                 {.wide = true, .onClick = [this] {
                                     if (mModel) { push_pose_undo(); mModel->reset_pose(); request_redraw(); }
                                 }});
+                    // Pose from a photo (ARMATURE_PHOTO_POSE.md). Undo restores the old pose.
+                    text_button(gui, "armature pose from image",
+                                mPhotoState == PhotoState::IDLE ? "Pose from Image..." : "Working...",
+                                {.wide = true, .onClick = [this] { pose_from_image_clicked(); }});
+                    if (!mPhotoStatus.empty()) text_label(gui, mPhotoStatus);
                     // PHASE9.5 — save/load named poses (app-level, by bone name).
                     text_label(gui, "Pose presets:");
                     input_text_field(gui, "pose name", "Name", &mPoseName, {.emptyText = "Pose name"});

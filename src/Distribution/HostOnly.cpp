@@ -34,6 +34,7 @@
 #include "../HostMode.hpp"
 #include "../SwitchCWD.hpp"
 #include "../Armature/ArmatureIK.hpp"
+#include "../Armature/PoseHelper.hpp"
 #include <Helpers/Logger.hpp>
 #include <Helpers/Networking/NetLibrary.hpp>
 #include <Helpers/StringHelpers.hpp>
@@ -803,6 +804,38 @@ std::optional<int> dispatch(int argc, char** argv) {
                                                   std::filesystem::path(argv[3]));
         early_log(std::string("armature-ik-selftest: ") + (rc == 0 ? "PASS" : "FAIL") +
                   " — report at " + argv[3]);
+        return rc;
+    }
+
+    // ARMATURE_PHOTO_POSE.md: run a pose helper executable on one image through
+    // the editor's own launch + parse code.
+    if (cmd == "--pose-helper-detect") {
+        if (argc < 5) {
+            early_log("usage: --pose-helper-detect <helper-exe> <image> <out-report.txt>");
+            return 1;
+        }
+        Logger::get().add_log("INFO",       [](const std::string&) {});
+        Logger::get().add_log("USERINFO",   [](const std::string&) {});
+        Logger::get().add_log("WORLDFATAL", [](const std::string&) {});
+        Logger::get().add_log("FATAL",      [](const std::string& t){ std::cerr << "[FATAL] " << t << std::endl; });
+        const int rc = Armature::PoseHelper::run_detect_test(
+            std::filesystem::path(argv[2]), std::filesystem::path(argv[3]), std::filesystem::path(argv[4]));
+        early_log(std::string("pose-helper-detect: ") + (rc == 0 ? "done" : "FAILED") + " — report at " + argv[4]);
+        return rc;
+    }
+
+    if (cmd == "--pose-helper-install") {
+        if (argc < 4) {
+            early_log("usage: --pose-helper-install <config-dir> <out-report.txt>");
+            return 1;
+        }
+        Logger::get().add_log("INFO",       [](const std::string&) {});
+        Logger::get().add_log("USERINFO",   [](const std::string&) {});
+        Logger::get().add_log("WORLDFATAL", [](const std::string&) {});
+        Logger::get().add_log("FATAL",      [](const std::string& t){ std::cerr << "[FATAL] " << t << std::endl; });
+        const int rc = Armature::PoseHelper::run_install_test(
+            std::filesystem::path(argv[2]), std::filesystem::path(argv[3]));
+        early_log(std::string("pose-helper-install: ") + (rc == 0 ? "done" : "FAILED") + " — report at " + argv[3]);
         return rc;
     }
 

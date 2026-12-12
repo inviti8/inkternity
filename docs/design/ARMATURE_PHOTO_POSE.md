@@ -185,6 +185,26 @@ library).
   inference. Template: `src/C2PA/StellarCli` (PATH → cache under config → pinned GitHub
   Releases download with progress). This supersedes the in-process plan in the sections
   above; they need rewriting before M1.
+- **Helper + app side built (2026-12-12), Windows-tested only:**
+  - `tools/pose_helper/` — `pose_helper.py` (`--image --out [--crop x,y,w,h]`, exit 0 found /
+    2 no figure / 1 error), `build.py` (PyInstaller one-folder → `.tar.gz`; drops the legacy
+    MediaPipe graphs and OpenCV's video codecs; stubs matplotlib). Windows: 90 MB download,
+    227 MB unpacked, < 1 s per photo, output identical to the spike.
+  - `src/Armature/PoseHelper.{hpp,cpp}` — `$INKTERNITY_POSE_HELPER` → cache at
+    `<config>/pose_helper/<version>/` (trusted only once `installed.ok` is written) → download
+    `pose-helper-v<version>` from this repo's Releases, unpack on a worker thread with the
+    system `tar`. Launches with `CreateProcessW` on Windows (no console window, no shell,
+    UTF-8 paths) — not `_popen` as StellarCli does. `$INKTERNITY_POSE_HELPER_URL` overrides
+    the address for testing.
+  - Editor: **Pose from Image...** on the Pose tab, status line under it, one undo step,
+    honours the joint-limits toggle. Native file dialog only.
+  - Dev flags: `--pose-helper-detect <helper> <image> <report>`,
+    `--pose-helper-install <config-dir> <report>`.
+  - `.github/workflows/build-pose-helper.yml` — builds all three platforms on a
+    `pose-helper-v*` tag and publishes a prerelease. **Never run.**
+  - **Not done:** the release itself (the button fails with "download was not found" until
+    it exists); macOS and Linux helper builds untested; no crop UI; no checksum on the
+    download; nothing removes old helper versions.
 - `full` model is the working default; first run pulls ~300 MB of Python packages (offline
   tooling only).
 

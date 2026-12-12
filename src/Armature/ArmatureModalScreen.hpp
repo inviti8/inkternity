@@ -14,11 +14,15 @@
 #include "../SharedTypes.hpp"
 #include "ArmatureView.hpp"
 #include "ArmatureIK.hpp"
+#include "PoseHelper.hpp"
 
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <future>
 #include <memory>
+#include <mutex>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -164,6 +168,29 @@ private:
     void pose_redo();
     void mirror_pose(Armature::IK::MirrorMode mode);
     bool mLimitsOn = true;               // joint limits on interactive rotation
+
+    // Pose from image (ARMATURE_PHOTO_POSE.md): pick a photo → the pose helper
+    // (downloaded on first use) finds the figure → the rig is fitted to it.
+    // The native file dialog may call back off the main thread and after this
+    // screen is gone, so the picked path lands in a shared, mutex-guarded box.
+public:
+    struct PhotoPick {
+        std::mutex mutex;
+        bool ready = false;
+        std::filesystem::path path;
+    };
+private:
+    enum class PhotoState { IDLE, INSTALLING, DETECTING };
+    std::shared_ptr<PhotoPick> mPhotoPick = std::make_shared<PhotoPick>();
+    std::unique_ptr<Armature::PoseHelper> mPoseHelper;
+    PhotoState mPhotoState = PhotoState::IDLE;
+    std::filesystem::path mPhotoImage;
+    std::string mPhotoStatus;            // one line under the button
+    std::future<Armature::PoseHelper::Detection> mPhotoJob;
+    void pose_from_image_clicked();
+    void poll_photo_pose();              // from update()
+    void start_photo_detect();
+    void set_photo_status(const std::string& text);
 
     // Screen point → render-space point on the constant-depth plane `ndcZ`.
     bool unproject_at_depth(float sx, float sy, float ndcZ, Eigen::Vector3f& out) const;

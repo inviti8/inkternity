@@ -1,0 +1,5 @@
+build/
+dist/
+*.task
+.venv/
+__pycache__/
