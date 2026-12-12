@@ -1,6 +1,8 @@
 # ARMATURE_IK.md — IK, joint limits, mirror and pose undo for the armature poser
 
-**Status:** PROPOSED (2026-12-11). Not started. Decisions in §4 are proposals to lock.
+**Status:** IN PROGRESS (2026-12-11). **M1 done** — solver + `--armature-ik-selftest` pass on
+the bundled rig (2,400 solves, end error under 2 µm). **M2 built, needs in-app test** (Move
+tool). M3–M5 not started. Decisions in §4 are proposals to lock.
 **Owner:** Inkternity client.
 **Related:** [PHASE9.md](PHASE9.md) (the poser), [ARMATURE-SCHEMA.md](ARMATURE-SCHEMA.md) (rig
 ground truth), [PHASE9.5.md](PHASE9.5.md) (pose presets).
@@ -156,11 +158,12 @@ in `input_key_callback` while the editor is open; the stack dies with the modal.
 - Static reference meshes (`is_static()`) are unaffected; the Pose tab is already hidden.
 
 ## 7. Risks & open questions
-- **Bone local axes are unverified.** Hinge limits and the "bone axis" used by §5.5 assume we
-  know which local axis runs along each bone. `mStretchAxis` already derives a bind-local child
-  direction for limb segments and can be generalised, but confirm against the `.glb` at M1.
-- **Which Z sign is "left".** Mirror only needs the name pairs, but the limits file and photo
-  retarget need the sign. Verify at M1.
+- **Bone local axes — RESOLVED at M1 (2026-12-11).** The self-test reports local **+Y** runs
+  along every limb bone (upper and lower, arms and legs), the usual Blender convention. The
+  rest pose is perfectly straight (arms) / straight to 6 decimals (legs), so the default bend
+  hint in `default_bend_hint` is what decides the first fold.
+- **Which Z sign is "left" — RESOLVED at M1.** Left is **−Z** (left hand at z = −0.696), right
+  is +Z.
 - **Helper bones.** `*ShoulderBase` / `*UpperLegBase` sit between the canonical bones. Chains
   must walk through them; `joint_parent` handles it, but the two-bone root position must be the
   canonical bone's own origin.

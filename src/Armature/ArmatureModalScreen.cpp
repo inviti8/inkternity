@@ -386,6 +386,30 @@ bool ArmatureModalScreen::project_joint(int jointIndex, float& sx, float& sy) co
     return project_point(mModel->joint_world_pos(jointIndex), sx, sy);
 }
 
+// Inverse of project_point on a fixed depth plane: a constant NDC z is a plane
+// parallel to the view plane (perspective and ortho alike), so a drag moves the
+// grabbed joint sideways/up-down as seen, never toward or away from the camera.
+bool ArmatureModalScreen::unproject_at_depth(float sx, float sy, float ndcZ,
+                                             Eigen::Vector3f& out) const {
+    float rx, ry, rs;
+    view_rect(rx, ry, rs);
+    const Eigen::Vector4f ndc((sx - rx) / rs * 2.0f - 1.0f,
+                              1.0f - (sy - ry) / rs * 2.0f, ndcZ, 1.0f);
+    const Eigen::Vector4f w = mCamera.view_proj(1.0f).inverse() * ndc;
+    if (std::abs(w.w()) < 1e-8f) return false;
+    out = w.head<3>() / w.w();
+    return out.allFinite();
+}
+
+const Armature::IK::ChainSet& ArmatureModalScreen::ik_chains() {
+    if (mIkChainsModel != mModel) {
+        mIkChainsModel = mModel;
+        mIkChains = (mModel && !mModel->is_static()) ? Armature::IK::resolve_chains(*mModel)
+                                                      : Armature::IK::ChainSet{};
+    }
+    return mIkChains;
+}
+
 float ArmatureModalScreen::gizmo_radius() const { return 46.0f * main.g.final_gui_scale(); }
 
 // Fixed screen-space dot positions around the selected joint: X top, Y lower-
@@ -437,7 +461,12 @@ void ArmatureModalScreen::input_key_callback(const InputManager::KeyCallbackArgs
 
 void ArmatureModalScreen::input_mouse_button_callback(const InputManager::MouseButtonCallbackArgs& b) {
     using MB = InputManager::MouseButton;
-    if (!b.down) { mOrbiting = mPanning = mZooming = mJointRotating = false; mActiveAxis = -1; return; }
+    if (!b.down) {
+        mOrbiting = mPanning = mZooming = mJointRotating = false;
+        mActiveAxis = -1;
+        mIkChain = -1;
+        return;
+    }
     // Only orbit/pose when the press is inside the 3D viewport square. This blocks
     // the top bar, the controls panel, AND scroll-area content (which cursor_-
     // obstructed misses, since clipped children aren't in the hover-test list).
@@ -474,7 +503,31 @@ void ArmatureModalScreen::input_mouse_button_callback(const InputManager::MouseB
         // 2) A joint dot → select it; 3) empty space → the active camera tool
         //    (orbit deselects; pan/zoom leave the selection alone).
         const int hit = pick_joint(b.pos.x(), b.pos.y());
-        if (hit >= 0) { mSelectedJoint = hit; mActiveAxis = -1; request_redraw(); }
+        if (hit >= 0) {
+            mSelectedJoint = hit;
+            mActiveAxis = -1;
+            // Move tool: a limb end (hand/foot) starts an IK drag, a limb hinge
+            // (elbow/knee) a swivel. Any other joint is just selected, so the
+            // rotate gizmo still poses the spine, head and fingers.
+            if (mPoseTool == PoseTool::MOVE && mModel) {
+                const auto& set = ik_chains();
+                const Armature::IK::Chain* c = set.chain_for_end(hit);
+                const bool swivel = (c == nullptr);
+                if (!c) c = set.chain_for_mid(hit);
+                float jx, jy;
+                if (c && project_joint(hit, jx, jy)) {
+                    const Eigen::Vector4f clip = mCamera.view_proj(1.0f) *
+                        mModel->joint_world_pos(hit).homogeneous();
+                    if (clip.w() > 1e-5f) {
+                        mIkChain = static_cast<int>(c - set.chains.data());
+                        mIkSwivel = swivel;
+                        mIkNdcZ = clip.z() / clip.w();
+                        mIkGrabOffset = Eigen::Vector2f(b.pos.x() - jx, b.pos.y() - jy);
+                    }
+                }
+            }
+            request_redraw();
+        }
         else if (mCamTool == CamTool::PAN) { mPanning = true; }
         else if (mCamTool == CamTool::ZOOM) { mZooming = true; }
         else { mSelectedJoint = -1; mActiveAxis = -1; mOrbiting = true; request_redraw(); }
@@ -504,6 +557,22 @@ void ArmatureModalScreen::input_mouse_motion_callback(const InputManager::MouseM
             mModel->rotate_joint(mSelectedJoint,
                                  Eigen::Quaternionf(Eigen::AngleAxisf(angle * sgn, unit)));
             mDragLastVec = cur;
+            request_redraw();
+        }
+    } else if (mIkChain >= 0 && mModel) {
+        // IK drag: the cursor (less the grab offset) on the joint's depth plane is
+        // where the grabbed joint should be.
+        const Armature::IK::Chain& c = ik_chains().chains[static_cast<size_t>(mIkChain)];
+        Eigen::Vector3f p;
+        if (c.valid() && unproject_at_depth(m.pos.x() - mIkGrabOffset.x(),
+                                            m.pos.y() - mIkGrabOffset.y(), mIkNdcZ, p)) {
+            if (mIkSwivel) {
+                // Hold the end where it is; aim the hinge at the cursor.
+                const Eigen::Vector3f endPos = mModel->joint_world_pos(c.end);
+                Armature::IK::solve_two_bone(*mModel, c, endPos, &p);
+            } else {
+                Armature::IK::solve_two_bone(*mModel, c, p);
+            }
             request_redraw();
         }
     } else if (mOrbiting) {
@@ -663,10 +732,31 @@ void ArmatureModalScreen::gui_layout_run() {
                     slider_scalar_field<float>(gui, "light ambient", "Ambient",
                                                &mLight.ambient, 0.0f, 1.0f, {.onEdit = markDirty});
                 } else if (mTab == 2) {  // Pose
+                    // Pose tool (ARMATURE_IK.md M2): Rotate = the per-axis gizmo;
+                    // Move = drag hands/feet with IK, elbows/knees to swivel.
+                    CLAY_AUTO_ID({
+                        .layout = {
+                            .sizing = {.width = CLAY_SIZING_GROW(0)},
+                            .childGap = gui.io.theme->childGap1,
+                            .layoutDirection = CLAY_LEFT_TO_RIGHT,
+                        },
+                    }) {
+                        text_button(gui, "arm pose tool rotate", "Rotate",
+                                    {.isSelected = (mPoseTool == PoseTool::ROTATE), .wide = true,
+                                     .onClick = [this] { mPoseTool = PoseTool::ROTATE; mIkChain = -1; request_redraw(); }});
+                        text_button(gui, "arm pose tool move", "Move (IK)",
+                                    {.isSelected = (mPoseTool == PoseTool::MOVE), .wide = true,
+                                     .onClick = [this] { mPoseTool = PoseTool::MOVE; request_redraw(); }});
+                    }
                     text_label(gui, (mModel && mSelectedJoint >= 0)
                                         ? ("Selected: " + mModel->joint_name(mSelectedJoint))
                                         : std::string("Grab a joint dot in the view,"));
-                    text_label(gui, "then a colored axis ring to rotate.");
+                    if (mPoseTool == PoseTool::MOVE) {
+                        text_label(gui, "Drag a hand or foot to move it.");
+                        text_label(gui, "Drag an elbow or knee to swivel.");
+                    } else {
+                        text_label(gui, "then a colored axis ring to rotate.");
+                    }
                     text_button(gui, "armature reset pose", "Reset Pose",
                                 {.wide = true, .onClick = [this] {
                                     if (mModel) { mModel->reset_pose(); request_redraw(); }
@@ -952,6 +1042,18 @@ void ArmatureModalScreen::draw(SkCanvas* canvas) {
         for (int j : mModel->pickable_joints()) {
             float sx, sy;
             if (project_joint(j, sx, sy)) canvas->drawCircle(sx, sy, 3.0f * scale, dot);
+        }
+        // Move tool: mark what can be dragged — limb ends large, hinges medium.
+        if (mPoseTool == PoseTool::MOVE) {
+            SkPaint ik;
+            ik.setAntiAlias(true);
+            ik.setColor(SkColorSetARGB(230, 255, 170, 60));
+            for (const Armature::IK::Chain& c : ik_chains().chains) {
+                if (!c.valid()) continue;
+                float sx, sy;
+                if (project_joint(c.end, sx, sy)) canvas->drawCircle(sx, sy, 6.0f * scale, ik);
+                if (project_joint(c.mid, sx, sy)) canvas->drawCircle(sx, sy, 4.5f * scale, ik);
+            }
         }
         if (mSelectedJoint >= 0) {
             float cx, cy;

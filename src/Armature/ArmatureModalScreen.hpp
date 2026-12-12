@@ -13,6 +13,7 @@
 #include "../CanvasComponents/CanvasComponentContainer.hpp"
 #include "../SharedTypes.hpp"
 #include "ArmatureView.hpp"
+#include "ArmatureIK.hpp"
 
 #include <array>
 #include <cstdint>
@@ -134,6 +135,22 @@ private:
     bool mJointRotating = false;
     int mActiveAxis = -1;                 // 0/1/2 while dragging an axis dot
     Eigen::Vector2f mDragLastVec = Eigen::Vector2f::Zero();  // cursor−center, screen px
+
+    // IK posing (ARMATURE_IK.md M2): the Pose tab's Move tool. Pressing a hand/
+    // foot dot drags that limb's end with two-bone IK; pressing an elbow/knee dot
+    // swivels the limb about its root→end line. Rotate stays the default tool.
+    enum class PoseTool { ROTATE, MOVE };
+    PoseTool mPoseTool = PoseTool::ROTATE;
+    // Limb chains for the current model, re-resolved whenever mModel changes.
+    const Armature::IK::ChainSet& ik_chains();
+    Armature::IK::ChainSet mIkChains;
+    const Armature::ArmatureModel* mIkChainsModel = nullptr;
+    int mIkChain = -1;            // index into mIkChains.chains while dragging, else -1
+    bool mIkSwivel = false;       // true = dragging the mid joint (pole), not the end
+    float mIkNdcZ = 0.0f;         // depth plane of the drag (the grabbed joint's NDC z)
+    Eigen::Vector2f mIkGrabOffset = Eigen::Vector2f::Zero();  // cursor − joint, screen px
+    // Screen point → render-space point on the constant-depth plane `ndcZ`.
+    bool unproject_at_depth(float sx, float sy, float ndcZ, Eigen::Vector3f& out) const;
 
     // The square device-px rect the 3D view composites into (computed from the
     // window size + GUI scale; shared by draw and joint projection/picking).
