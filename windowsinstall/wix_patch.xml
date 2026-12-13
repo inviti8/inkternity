@@ -1,0 +1,19 @@
+<!-- Additions to the MSI that CPack's WiX generator builds: the
+     .inkternity file association (the NSIS installer does the same with
+     WriteRegStr). INSTALL_ROOT is CPack's id for the install directory. -->
+<CPackWiXPatch>
+  <CPackWiXFragment Id="#PRODUCT">
+    <DirectoryRef Id="INSTALL_ROOT">
+      <Component Id="InkternityFileAssociation" Guid="78695183-E599-49DA-85B8-D3AA7FD6EAB9">
+        <RegistryValue Root="HKLM" Key="Software\Classes\.inkternity" Type="string" Value="InkternityCanvas" KeyPath="yes"/>
+        <RegistryValue Root="HKLM" Key="Software\Classes\InkternityCanvas" Type="string" Value="Inkternity Canvas File"/>
+        <RegistryValue Root="HKLM" Key="Software\Classes\InkternityCanvas\DefaultIcon" Type="string" Value="&quot;[INSTALL_ROOT]inkternity.exe&quot;,0"/>
+        <RegistryValue Root="HKLM" Key="Software\Classes\InkternityCanvas\shell" Type="string" Value="open"/>
+        <RegistryValue Root="HKLM" Key="Software\Classes\InkternityCanvas\shell\open\command" Type="string" Value="&quot;[INSTALL_ROOT]inkternity.exe&quot; &quot;%1&quot;"/>
+      </Component>
+    </DirectoryRef>
+  </CPackWiXFragment>
+  <CPackWiXFragment Id="#PRODUCTFEATURE">
+    <ComponentRef Id="InkternityFileAssociation"/>
+  </CPackWiXFragment>
+</CPackWiXPatch>

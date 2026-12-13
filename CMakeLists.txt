@@ -997,6 +997,21 @@ elseif(WIN32)
      ")
 
      set(CPACK_PACKAGE_INSTALL_DIRECTORY "inkternity")
+
+    # MSI package (WiX), built alongside the NSIS installer with
+    # `cpack -G WIX`. An MSI is a data file that Windows Installer runs,
+    # with no installer stub or install script of its own.
+    # The upgrade GUID must never change: it is how a newer MSI finds and
+    # replaces an older one.
+    set(CPACK_WIX_UPGRADE_GUID "23047508-3FE2-42F8-84BB-423750F57258")
+    set(CPACK_WIX_PRODUCT_ICON "${CMAKE_SOURCE_DIR}/windowsinstall/icon.ico")
+    set(CPACK_WIX_PROGRAM_MENU_FOLDER "Inkternity")
+    set(CPACK_WIX_PROPERTY_ARPURLINFOABOUT "https://github.com/inviti8/inkternity")
+    set(CPACK_WIX_PATCH_FILE "${CMAKE_SOURCE_DIR}/windowsinstall/wix_patch.xml")
+    configure_file("${CMAKE_SOURCE_DIR}/LICENSE"
+                   "${CMAKE_BINARY_DIR}/generated/LICENSE.txt" COPYONLY)
+    set(CPACK_INKTERNITY_LICENSE_TXT "${CMAKE_BINARY_DIR}/generated/LICENSE.txt")
+    set(CPACK_PROJECT_CONFIG_FILE "${CMAKE_SOURCE_DIR}/windowsinstall/cpack_project_config.cmake")
 else()
     install(DIRECTORY assets/data DESTINATION bin)
     install(TARGETS main DESTINATION bin)

@@ -187,6 +187,14 @@ jobs:
           cd build
           cpack -G NSIS -C Release
 
+      # MSI built from the same install tree with the WiX 3 toolset that
+      # ships on the runner image. Offered beside the NSIS installer.
+      - name: CPack WiX MSI
+        shell: cmd
+        run: |
+          cd build
+          cpack -G WIX -C Release
+
       - name: Check for signing cert
         id: win_sign_check
         shell: pwsh
@@ -218,8 +226,8 @@ jobs:
                       Select-Object -First 1 -ExpandProperty FullName
           if (-not $signtool) { throw "signtool.exe not found" }
 
-          # Sign every NSIS installer CPack produced
-          Get-ChildItem build\*.exe | ForEach-Object {
+          # Sign every installer CPack produced (NSIS .exe and WiX .msi)
+          Get-ChildItem build\*.exe, build\*.msi | ForEach-Object {
             & $signtool sign /f $pfx /p $env:WIN_PASS `
               /tr http://timestamp.digicert.com /td sha256 /fd sha256 $_.FullName
             if ($LASTEXITCODE -ne 0) { throw "signtool failed on $_" }
@@ -231,7 +239,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: windows-nsis
-          path: build/*.exe
+          path: |
+            build/*.exe
+            build/*.msi
           if-no-files-found: error
           retention-days: 1
 
@@ -477,7 +487,7 @@ jobs:
       - name: Flatten artifact dirs
         run: |
           mkdir -p release-flat
-          find release -type f \( -name '*.flatpak' -o -name '*.exe' -o -name '*.dmg' \) \
+          find release -type f \( -name '*.flatpak' -o -name '*.exe' -o -name '*.msi' -o -name '*.dmg' \) \
             -exec cp {} release-flat/ \;
           ls -la release-flat/
 
