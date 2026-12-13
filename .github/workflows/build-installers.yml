@@ -108,7 +108,7 @@ jobs:
           retention-days: 1  # transport between jobs only; Release asset is the canonical copy
 
   # =====================================================================
-  # build-windows  →  NSIS installer (signed)
+  # build-windows  →  WiX MSI installer (signed when a cert is set)
   # =====================================================================
   build-windows:
     runs-on: windows-2022
@@ -181,14 +181,9 @@ jobs:
             -DCPACK_PACKAGE_VERSION_PATCH=${{ steps.ver.outputs.patch }}
           cmake --build . --config Release
 
-      - name: CPack NSIS installer
-        shell: cmd
-        run: |
-          cd build
-          cpack -G NSIS -C Release
-
-      # MSI built from the same install tree with the WiX 3 toolset that
-      # ships on the runner image. Offered beside the NSIS installer.
+      # MSI built with the WiX 3 toolset that ships on the runner image.
+      # This replaced an NSIS .exe installer, which Microsoft Defender
+      # kept quarantining as a machine-learning false positive.
       - name: CPack WiX MSI
         shell: cmd
         run: |
@@ -226,8 +221,8 @@ jobs:
                       Select-Object -First 1 -ExpandProperty FullName
           if (-not $signtool) { throw "signtool.exe not found" }
 
-          # Sign every installer CPack produced (NSIS .exe and WiX .msi)
-          Get-ChildItem build\*.exe, build\*.msi | ForEach-Object {
+          # Sign the MSI CPack produced
+          Get-ChildItem build\*.msi | ForEach-Object {
             & $signtool sign /f $pfx /p $env:WIN_PASS `
               /tr http://timestamp.digicert.com /td sha256 /fd sha256 $_.FullName
             if ($LASTEXITCODE -ne 0) { throw "signtool failed on $_" }
@@ -238,10 +233,8 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: windows-nsis
-          path: |
-            build/*.exe
-            build/*.msi
+          name: windows-msi
+          path: build/*.msi
           if-no-files-found: error
           retention-days: 1
 
@@ -487,7 +480,7 @@ jobs:
       - name: Flatten artifact dirs
         run: |
           mkdir -p release-flat
-          find release -type f \( -name '*.flatpak' -o -name '*.exe' -o -name '*.msi' -o -name '*.dmg' \) \
+          find release -type f \( -name '*.flatpak' -o -name '*.msi' -o -name '*.dmg' \) \
             -exec cp {} release-flat/ \;
           ls -la release-flat/
 
@@ -507,7 +500,7 @@ jobs:
 
             ### Install
 
-            - **Windows**: download the `.exe` installer, run, accept the (HEAVYMETA-signed) installer prompt.
+            - **Windows**: download the `.msi` installer and run it. It is not signed yet, so Windows shows an "unknown publisher" prompt.
             - **macOS** (Apple Silicon): download the `.dmg`, open, drag Inkternity into Applications.
             - **Linux** (Flatpak): if you haven't used Flatpak / Flathub before, add the Flathub remote and pull the runtime first, then sideload the bundle:
               ```

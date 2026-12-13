@@ -140,6 +140,8 @@ If the user wants `.deb` too as a follow-up, it's an additional packaging step â
 
 ### 6.2 Windows: NSIS via CPack
 
+> **Superseded (2026-12-12, rc24):** the Windows installer is now an MSI built with `cpack -G WIX`. The unsigned NSIS `.exe` was repeatedly quarantined by Microsoft Defender as a machine-learning false positive (`Wacatac.B!ml`, `Conteban.A!ml`); the MSI is not. The NSIS step and its CMake settings were removed. The rest of this section describes the original NSIS design.
+
 `BUILDING.md` confirms `cpack -G NSIS` works locally. The build job:
 
 1. Installs MSVC 2022 build tools (`microsoft/setup-msbuild@v2`).

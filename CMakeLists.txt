@@ -6,7 +6,7 @@ project(infinipaint)
 # src/VersionConstants.hpp::CURRENT_VERSION_STRING; the release workflow
 # overrides these via -DCPACK_PACKAGE_VERSION_* at configure time
 # (parsed from the git tag, e.g. v0.11.0-rc15 → MAJ=0 MIN=11 PATCH=0).
-# Used downstream by both CPack (Windows NSIS, macOS DragNDrop) and the
+# Used downstream by both CPack (Windows WiX MSI, macOS DragNDrop) and the
 # macOS .app Info.plist (MACOSX_BUNDLE_*).
 if(NOT DEFINED CPACK_PACKAGE_VERSION_MAJOR)
     set(CPACK_PACKAGE_VERSION_MAJOR "0")
@@ -888,7 +888,7 @@ if(APPLE OR WIN32)
     install(TARGETS main DESTINATION .)
 
     # Stage the c2pa-rs shared lib alongside the binary so CPack
-    # (NSIS / DragNDrop) bundles it into the installer. The
+    # (WiX MSI / DragNDrop) bundles it into the installer. The
     # add_custom_command(POST_BUILD copy_if_different) above only
     # helps local dev runs out of the build tree — without an
     # install rule the shipped installer has no c2pa_c.dll /
@@ -954,53 +954,13 @@ elseif(WIN32)
 	include(InstallRequiredSystemLibraries)
 	install(PROGRAMS ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS} DESTINATION .)
 
-    set(CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL ON)
-    set(CPACK_NSIS_DISPLAY_NAME "Inkternity")
-    set(CPACK_NSIS_PACKAGE_NAME "Inkternity")
-    set(CPACK_NSIS_UNINSTALL_NAME "Inkternity Uninstall")
-    set(CPACK_NSIS_WELCOME_TITLE "Welcome to Inkternity Installer")
-    set(CPACK_NSIS_EXECUTABLES_DIRECTORY .)
-    set(CPACK_NSIS_URL_INFO_ABOUT "https://github.com/inviti8/inkternity")
-    set(CPACK_NSIS_MENU_LINKS "inkternity.exe" "Inkternity")
-    set(CPACK_NSIS_INSTALLED_ICON_NAME "inkternity.exe")
-    set(CPACK_NSIS_MUI_ICON "${CMAKE_SOURCE_DIR}/windowsinstall/icon.ico")
-    set(CPACK_NSIS_MUI_UNIICON "${CMAKE_SOURCE_DIR}/windowsinstall/icon.ico")
-    # Version resource on the installer itself, for the same reason as
-    # version.rc.in on the app. NSIS wants a four-part numeric version.
-    set(CPACK_NSIS_DEFINES "
-         VIProductVersion '${INKTERNITY_VERSION_STRING}.0'
-         VIFileVersion '${INKTERNITY_VERSION_STRING}.0'
-         VIAddVersionKey 'ProductName' 'Inkternity'
-         VIAddVersionKey 'CompanyName' 'HEAVYMETA LCA'
-         VIAddVersionKey 'FileDescription' 'Inkternity Installer'
-         VIAddVersionKey 'FileVersion' '${INKTERNITY_VERSION_STRING}'
-         VIAddVersionKey 'ProductVersion' '${INKTERNITY_VERSION_STRING}'
-         VIAddVersionKey 'LegalCopyright' 'Copyright (C) HEAVYMETA LCA'
-         VIAddVersionKey 'OriginalFilename' 'inkternity-${INKTERNITY_VERSION_STRING}-win64.exe'
-    ")
-    # A backslash character uses 4 backslashes, since we have to escape twice
-    # Double quote uses 3 backslashes, since we have to escape the backslash (two slashes), and escape the double quote (one slash)
-	set(CPACK_NSIS_EXTRA_INSTALL_COMMANDS "
-	     WriteRegStr HKCR '.inkternity' '' 'InkternityCanvas'
-         WriteRegStr HKCR 'InkternityCanvas' '' 'Inkternity Canvas File'
-         WriteRegStr HKCR 'InkternityCanvas\\\\shell' '' 'open'
-         WriteRegStr HKCR 'InkternityCanvas\\\\DefaultIcon' '' '\\\"$INSTDIR\\\\inkternity.exe\\\",0'
-         WriteRegStr HKCR 'InkternityCanvas\\\\shell\\\\open\\\\command' '' '\\\"$INSTDIR\\\\inkternity.exe\\\" \\\"%1\\\"'
-         WriteRegStr HKCR 'InkternityCanvas\\\\shell\\\\edit' '' 'Edit Inkternity Canvas File'
-         WriteRegStr HKCR 'InkternityCanvas\\\\shell\\\\edit\\\\command' '' '\\\"$INSTDIR\\\\inkternity.exe\\\" \\\"%1\\\"'
-         System::Call 'Shell32::SHChangeNotify(i 0x8000000, i 0, i 0, i 0)'
-	")
-
-	set(CPACK_NSIS_EXTRA_UNINSTALL_COMMANDS "
-	     DeleteRegKey HKCR '.inkternity'
-         DeleteRegKey HKCR 'InkternityCanvas'
-     ")
-
      set(CPACK_PACKAGE_INSTALL_DIRECTORY "inkternity")
 
-    # MSI package (WiX), built alongside the NSIS installer with
-    # `cpack -G WIX`. An MSI is a data file that Windows Installer runs,
-    # with no installer stub or install script of its own.
+    # Windows installer: an MSI built by WiX (`cpack -G WIX`). The NSIS
+    # .exe installer this replaced was repeatedly quarantined by Microsoft
+    # Defender's machine-learning classifier (Wacatac.B!ml, Conteban.A!ml)
+    # while unsigned; the MSI, a data file run by Windows Installer with no
+    # installer stub or install script of its own, is not.
     # The upgrade GUID must never change: it is how a newer MSI finds and
     # replaces an older one.
     set(CPACK_WIX_UPGRADE_GUID "23047508-3FE2-42F8-84BB-423750F57258")

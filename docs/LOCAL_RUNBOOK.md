@@ -192,9 +192,9 @@ uv run --no-project python scripts/create_release.py --tag v0.14.0-rc1 --push
 - Known transient: the macOS DMG packaging step (`hdiutil`) occasionally fails
   with "Resource busy" — that's flaky CI, not a code issue; just re-run that job.
 
-To produce a local installer for testing (no signing):
+To produce a local installer for testing (no signing; needs the WiX 3 toolset):
 ```
-cpack -G NSIS
+cpack -G WIX -C Release
 ```
 
 ---

@@ -78,9 +78,9 @@ conveniently, create a directory junction:
 mklink /J build\Release\data assets\data
 ```
 
-You can create an NSIS installer of the application by running:
+You can create an MSI installer of the application (needs the WiX 3 toolset) by running:
 ```
-cpack -G NSIS
+cpack -G WIX -C Release
 ```
 ## Emscripten
 You can use Emscripten to build a web version of this program. Keep in mind that this version might be more buggy, and is missing a few features. In addition, I have only tried building it on a Linux machine.
