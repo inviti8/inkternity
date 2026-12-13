@@ -82,6 +82,16 @@ jobs:
           TURN_SECRET: ${{ secrets.TURN_SECRET }}
         run: python scripts/inject_turn_secret.py
 
+      # flatpak-builder's per-module build cache, kept on main by
+      # warm-build-caches.yml. With it only the app module rebuilds.
+      - name: Restore flatpak-builder state
+        uses: actions/cache/restore@v4
+        with:
+          path: .flatpak-builder
+          key: flatpak-${{ runner.os }}-${{ hashFiles('linuxinstall/com.inkternity.inkternity.yml') }}
+          restore-keys: |
+            flatpak-${{ runner.os }}-
+
       - name: Build Flatpak
         run: |
           flatpak-builder --force-clean --repo=flatpak-repo build-dir \
@@ -118,8 +128,11 @@ jobs:
       - name: Install Conan
         run: pip install --upgrade "conan>=2.0,<3.0"
 
-      - name: Cache Conan packages
-        uses: actions/cache@v4
+      # Restore only. A cache saved from a tag is invisible to every other
+      # tag, so saving here would spend minutes on a cache nothing can read.
+      # warm-build-caches.yml keeps this cache on main, where tags see it.
+      - name: Restore Conan packages
+        uses: actions/cache/restore@v4
         with:
           path: ~/.conan2
           key: conan-${{ runner.os }}-${{ hashFiles('conanfile.py', 'conan/**/conanfile.py') }}
@@ -240,8 +253,11 @@ jobs:
       - name: Install Conan
         run: pip install --upgrade "conan>=2.0,<3.0"
 
-      - name: Cache Conan packages
-        uses: actions/cache@v4
+      # Restore only. A cache saved from a tag is invisible to every other
+      # tag, so saving here would spend minutes on a cache nothing can read.
+      # warm-build-caches.yml keeps this cache on main, where tags see it.
+      - name: Restore Conan packages
+        uses: actions/cache/restore@v4
         with:
           path: ~/.conan2
           key: conan-${{ runner.os }}-${{ hashFiles('conanfile.py', 'conan/**/conanfile.py') }}

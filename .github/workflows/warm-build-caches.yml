@@ -1,0 +1,155 @@
+# Keeps the release build's dependency caches on `main`.
+#
+# Why this exists: "Build installers" runs only on tags, and GitHub lets a
+# run restore caches saved by its own ref or by the default branch, never
+# by another tag. A cache saved by one release tag is therefore invisible
+# to the next, and every release rebuilt Skia, ICU, SDL and the rest from
+# source (about 40 minutes on Windows). Caches saved here, on `main`, are
+# readable by every tag.
+#
+# Each job is a no-op when its cache already exists (an exact key hit just
+# refreshes the cache's last-used time, which stops GitHub evicting it
+# after 7 idle days). A real rebuild happens only when the dependency
+# recipes or the Flatpak manifest change.
+#
+# The cache keys and the dependency steps must stay identical to the ones
+# in build-installers.yml.
+
+name: Warm build caches
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'conanfile.py'
+      - 'conan/**'
+      - 'linuxinstall/**'
+      - '.github/workflows/warm-build-caches.yml'
+  schedule:
+    - cron: '0 6 */5 * *'   # every 5 days, inside the 7-day eviction window
+  workflow_dispatch:
+
+concurrency:
+  group: warm-build-caches
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+
+  conan-windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Conan
+        run: pip install --upgrade "conan>=2.0,<3.0"
+
+      - name: Cache Conan packages
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.conan2
+          key: conan-${{ runner.os }}-${{ hashFiles('conanfile.py', 'conan/**/conanfile.py') }}
+          restore-keys: |
+            conan-${{ runner.os }}-
+
+      - name: Conan export + install
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: cmd
+        run: |
+          conan profile detect --force
+          call conan\export_libs.bat
+          conan install . --build=missing -pr=conan/profiles/win-x86_64
+
+      # Sources, build trees and downloaded archives are not needed to
+      # consume the packages; dropping them keeps the cache small.
+      - name: Trim Conan cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: conan cache clean "*" --source --build --download --temp
+
+  conan-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Conan
+        run: pip install --upgrade "conan>=2.0,<3.0"
+
+      - name: Cache Conan packages
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.conan2
+          key: conan-${{ runner.os }}-${{ hashFiles('conanfile.py', 'conan/**/conanfile.py') }}
+          restore-keys: |
+            conan-${{ runner.os }}-
+
+      - name: Conan export + install
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          export SDKROOT=$(xcrun --show-sdk-path)
+          CC_PATH=$(xcrun --find clang)
+          CXX_PATH=$(xcrun --find clang++)
+          conan profile detect --force
+          ./conan/export_libs.sh
+          conan install . --build=missing -pr=conan/profiles/macOS-arm64 \
+            -c "tools.build:compiler_executables={'c': '$CC_PATH', 'cpp': '$CXX_PATH'}"
+
+      - name: Trim Conan cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: conan cache clean "*" --source --build --download --temp
+
+  flatpak-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Cache flatpak-builder state
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: .flatpak-builder
+          key: flatpak-${{ runner.os }}-${{ hashFiles('linuxinstall/com.inkternity.inkternity.yml') }}
+          restore-keys: |
+            flatpak-${{ runner.os }}-
+
+      - name: Install Flatpak + freedesktop runtime
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder appstream
+          sudo flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          sudo flatpak install -y flathub \
+            org.freedesktop.Platform//25.08 \
+            org.freedesktop.Sdk//25.08
+          git config --global protocol.file.allow always
+
+      # Build every dependency module and stop before the app itself.
+      # flatpak-builder checkpoints each finished module in
+      # .flatpak-builder/cache, so the release build resumes at the app.
+      - name: Build Flatpak dependencies
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          flatpak-builder --force-clean --stop-at=inkternity-x86_64 build-dir \
+            linuxinstall/com.inkternity.inkternity.yml
+          rm -rf .flatpak-builder/build
