@@ -308,6 +308,11 @@ if(WIN32)
         "src/WindowsFontData/CustomFontSetManager.cpp"
         "windowsinstall/inkternity.manifest"
         "windowsinstall/app.rc")
+    # Version resource (company, product, version). An exe without one
+    # looks anonymous to antivirus heuristics and in Explorer's Details tab.
+    configure_file("windowsinstall/version.rc.in"
+                   "${CMAKE_BINARY_DIR}/generated/version.rc" @ONLY)
+    list(APPEND sources "${CMAKE_BINARY_DIR}/generated/version.rc")
 endif()
 
 # Get libraries
@@ -960,6 +965,19 @@ elseif(WIN32)
     set(CPACK_NSIS_INSTALLED_ICON_NAME "inkternity.exe")
     set(CPACK_NSIS_MUI_ICON "${CMAKE_SOURCE_DIR}/windowsinstall/icon.ico")
     set(CPACK_NSIS_MUI_UNIICON "${CMAKE_SOURCE_DIR}/windowsinstall/icon.ico")
+    # Version resource on the installer itself, for the same reason as
+    # version.rc.in on the app. NSIS wants a four-part numeric version.
+    set(CPACK_NSIS_DEFINES "
+         VIProductVersion '${INKTERNITY_VERSION_STRING}.0'
+         VIFileVersion '${INKTERNITY_VERSION_STRING}.0'
+         VIAddVersionKey 'ProductName' 'Inkternity'
+         VIAddVersionKey 'CompanyName' 'HEAVYMETA LCA'
+         VIAddVersionKey 'FileDescription' 'Inkternity Installer'
+         VIAddVersionKey 'FileVersion' '${INKTERNITY_VERSION_STRING}'
+         VIAddVersionKey 'ProductVersion' '${INKTERNITY_VERSION_STRING}'
+         VIAddVersionKey 'LegalCopyright' 'Copyright (C) HEAVYMETA LCA'
+         VIAddVersionKey 'OriginalFilename' 'inkternity-${INKTERNITY_VERSION_STRING}-win64.exe'
+    ")
     # A backslash character uses 4 backslashes, since we have to escape twice
     # Double quote uses 3 backslashes, since we have to escape the backslash (two slashes), and escape the double quote (one slash)
 	set(CPACK_NSIS_EXTRA_INSTALL_COMMANDS "
