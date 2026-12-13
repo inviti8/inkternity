@@ -192,11 +192,11 @@ void InputManager::get_clipboard_image_data_SDL(const std::function<void(std::st
 #ifndef __EMSCRIPTEN__
     static std::unordered_set<std::string> validMimetypes;
     if(validMimetypes.empty()) {
+        // Matches what canvas images can be: PNG, JPEG and SVG. (A Windows
+        // clipboard bitmap is converted to PNG below.)
         validMimetypes.emplace("image/png");
-        validMimetypes.emplace("image/gif");
         validMimetypes.emplace("image/jpeg");
         validMimetypes.emplace("image/svg+xml");
-        validMimetypes.emplace("image/webp");
 #ifdef _WIN32
         validMimetypes.emplace("image/bmp");
 #endif

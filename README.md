@@ -62,7 +62,7 @@ Files saved by Inkternity use the `.inkternity` extension; existing `.infpnt` fi
 - Undo / redo
 - PNG / JPG / WEBP / SVG export of canvas regions
 - Transform (move, scale, rotate) selections (rectangle / lasso select)
-- Embed images and animated GIFs on the canvas
+- Embed PNG and JPEG images on the canvas
 - Hide UI with Tab; remappable keybinds; custom UI themes
 - Square grids on the canvas as drawing guides
 - Rich-text textboxes (bold, italics, underline, fonts, color, alignment, direction)

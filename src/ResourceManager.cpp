@@ -53,6 +53,11 @@ void ResourceManager::init_server_callbacks() {
         auto it = std::find_if(resourcesBeingRetrieved.begin(), resourcesBeingRetrieved.end(), [&client](auto& p) {
             return (!p.second.expired() && p.second.lock() == client);
         });
+        // A client can send resource data without first announcing an id.
+        // There is then nothing to attach it to; dereferencing end() here
+        // was undefined behaviour reachable from the network.
+        if(it == resourcesBeingRetrieved.end())
+            return;
         resourceList.emplace_back(world.netObjMan.make_obj_direct_with_specific_id<ResourceData>(it->first, newResource));
         world.netServer->send_items_to_all_clients_except(client, RESOURCE_COMMAND_CHANNEL, SERVER_NEW_RESOURCE_ID, resourceList.back().get_net_id());
         world.netServer->send_items_to_all_clients_except(client, RESOURCE_COMMAND_CHANNEL, SERVER_NEW_RESOURCE_DATA, newResource);
@@ -198,6 +203,10 @@ void ResourceManager::save_file(cereal::PortableBinaryOutputArchive& a) const {
         return !usedResources.contains(p.first);
     });
     a(strippedResources);
+}
+
+bool ResourceManager::is_canvas_image(const std::string& data) {
+    return ImageResourceDisplay::is_supported(data) || SvgResourceDisplay::is_supported(data);
 }
 
 void ResourceManager::clear_display_cache() {

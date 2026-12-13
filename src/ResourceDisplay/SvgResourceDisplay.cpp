@@ -12,7 +12,22 @@ void SvgResourceDisplay::update(World& w) {
     mustUpdateDraw = false;
 }
 
+// SVG can arrive from collab peers and shared canvas files. Cap what is
+// handed to the XML parser.
+static constexpr size_t MAX_SVG_BYTES = 8u * 1024u * 1024u;
+
+bool SvgResourceDisplay::is_supported(const std::string& data) {
+    if(data.empty() || data.size() > MAX_SVG_BYTES)
+        return false;
+    SkMemoryStream strm(data.c_str(), data.size());
+    return SkSVGDOM::Builder().make(strm) != nullptr;
+}
+
 bool SvgResourceDisplay::load(ResourceManager& rMan, const std::string& fileName, const std::shared_ptr<std::string>& fileData) {
+    if(fileData->size() > MAX_SVG_BYTES) {
+        Logger::get().log("INFO", "[SvgResourceDisplay::load] " + fileName + " is larger than the SVG size limit; not parsing it");
+        return false;
+    }
     SkMemoryStream strm(fileData->c_str(), fileData->size());
     svgDom = SkSVGDOM::Builder().make(strm);
 

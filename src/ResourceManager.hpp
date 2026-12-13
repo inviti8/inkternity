@@ -41,6 +41,11 @@ class ResourceManager {
         // group twice safe. Mirrors load_file's emplace, minus the collision.
         void import_resource_map(const std::unordered_map<NetworkingObjects::NetObjID, ResourceData>& resources);
         void clear_display_cache();
+        // True if `data` is something a canvas can show: a PNG, JPEG or SVG
+        // within the size limits. Checked before a file the user drops or
+        // pastes becomes a resource, so other files are refused instead of
+        // being embedded in the canvas and sent to collab peers.
+        static bool is_canvas_image(const std::string& data);
 
         void load_file(cereal::PortableBinaryInputArchive& a, VersionNumber version);
         void save_file(cereal::PortableBinaryOutputArchive& a) const;

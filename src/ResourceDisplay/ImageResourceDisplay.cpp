@@ -2,12 +2,6 @@
 #include <chrono>
 #include <include/codec/SkPngDecoder.h>
 #include <include/codec/SkJpegDecoder.h>
-#include <include/codec/SkBmpDecoder.h>
-#include <include/codec/SkIcoDecoder.h>
-#include <include/codec/SkGifDecoder.h>
-//#include <include/codec/SkRawDecoder.h>
-#include <include/codec/SkWbmpDecoder.h>
-#include <include/codec/SkWebpDecoder.h>
 #include <include/core/SkCanvas.h>
 #include "../MainProgram.hpp"
 #include <Helpers/Logger.hpp>
@@ -23,16 +17,37 @@
     #include <include/gpu/ganesh/SkSurfaceGanesh.h>
 #endif
 
-std::array<const SkCodecs::Decoder, 7> decoders2 = {
-    SkBmpDecoder::Decoder(),
-    SkGifDecoder::Decoder(),
-    SkIcoDecoder::Decoder(),
+// Canvas images are PNG or JPEG only. Every image on a canvas reaches this
+// decoder, including ones sent by collab peers and ones inside a canvas
+// file from someone else, so the bytes are untrusted. Each extra format is
+// another decoder exposed to them; BMP, GIF, ICO, WBMP and WebP were
+// dropped for that reason. Anything else falls through to a plain file
+// attachment and is never decoded.
+std::array<const SkCodecs::Decoder, 2> decoders2 = {
     SkJpegDecoder::Decoder(),
-    SkPngDecoder::Decoder(),
-//    SkRawDecoder::Decoder(),
-    SkWbmpDecoder::Decoder(),
-    SkWebpDecoder::Decoder()
+    SkPngDecoder::Decoder()
 };
+
+namespace {
+    // Limits checked before any pixels are decoded, so a small file that
+    // claims enormous dimensions cannot exhaust memory.
+    constexpr size_t MAX_ENCODED_IMAGE_BYTES = 64u * 1024u * 1024u;
+    constexpr int MAX_IMAGE_SIDE = 16384;
+    constexpr int64_t MAX_IMAGE_PIXELS = 100'000'000;
+
+    bool dimensions_within_limits(const SkImageInfo& info) {
+        return info.width() > 0 && info.height() > 0
+            && info.width() <= MAX_IMAGE_SIDE && info.height() <= MAX_IMAGE_SIDE
+            && static_cast<int64_t>(info.width()) * info.height() <= MAX_IMAGE_PIXELS;
+    }
+}
+
+bool ImageResourceDisplay::is_supported(const std::string& data) {
+    if(data.empty() || data.size() > MAX_ENCODED_IMAGE_BYTES)
+        return false;
+    auto codec = SkCodec::MakeFromData(SkData::MakeWithoutCopy(data.c_str(), data.size()), decoders2);
+    return codec && dimensions_within_limits(codec->getInfo()) && codec->getFrameCount() >= 1;
+}
 
 std::unordered_map<std::shared_ptr<std::string>, sk_sp<SkImage>> ImageResourceDisplay::screenshotCache;
 std::atomic<int> ImageResourceDisplay::imageLoadThreadCount = 0;
@@ -128,6 +143,10 @@ void ImageResourceDisplay::camera_view_update(const CoordSpaceHelper& compCoords
 
 bool ImageResourceDisplay::load(ResourceManager& rMan, const std::string& fileName, const std::shared_ptr<std::string>& fileData) {
     this->fileData = fileData;
+    if(this->fileData->size() > MAX_ENCODED_IMAGE_BYTES) {
+        Logger::get().log("INFO", "[ImageResourceDisplay::load] " + fileName + " is larger than the image size limit; not decoding it");
+        return false;
+    }
     auto codec = SkCodec::MakeFromData(SkData::MakeWithoutCopy(this->fileData->c_str(), this->fileData->size()), decoders2);
     mustUpdateDraw = true;
     mustUpdateDrawLoadThread = true;
@@ -135,12 +154,19 @@ bool ImageResourceDisplay::load(ResourceManager& rMan, const std::string& fileNa
         auto origin = codec->getOrigin();
         bool rotate = (origin == kLeftTop_SkEncodedOrigin || origin == kRightTop_SkEncodedOrigin || origin == kRightBottom_SkEncodedOrigin || origin == kLeftBottom_SkEncodedOrigin);
         imageInfo = codec->getInfo();
+        if(!dimensions_within_limits(imageInfo)) {
+            Logger::get().log("INFO", "[ImageResourceDisplay::load] " + fileName + " has dimensions " + std::to_string(imageInfo.width()) + "x" + std::to_string(imageInfo.height()) + ", over the image limit; not decoding it");
+            return false;
+        }
 
         mipmapLevelsStatus = std::vector<std::atomic<MipmapLevelStatus>>(calculate_smallest_mipmap_level());
         for(auto& mipmapLevelStatus : mipmapLevelsStatus)
             mipmapLevelStatus = MipmapLevelStatus::UNALLOCATED;
 
-        frames.resize(codec->getFrameCount());
+        // PNG and JPEG are single-frame; never trust a larger count.
+        if(codec->getFrameCount() < 1)
+            return false;
+        frames.resize(1);
         for(size_t i = 0; i < frames.size(); i++) {
             auto& frame = frames[i];
             frame.mipmapLevels.resize(get_smallest_mipmap_level());

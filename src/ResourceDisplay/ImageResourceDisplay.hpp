@@ -10,6 +10,9 @@ class ImageResourceDisplay : public ResourceDisplay {
     public:
         virtual void update(World& w) override;
         virtual bool load(ResourceManager& rMan, const std::string& fileName, const std::shared_ptr<std::string>& fileData) override;
+        // True if `data` is a PNG or JPEG within the size limits, i.e. load()
+        // would accept it. Reads the header only; decodes no pixels.
+        static bool is_supported(const std::string& data);
         virtual bool update_draw() const override;
         virtual void draw(SkCanvas* canvas, const DrawData& drawData, const SkRect& imRect) override;
         virtual Vector2f get_dimensions() const override;

@@ -831,6 +831,14 @@ void DrawingProgram::update_downloading_dropped_files() {
                 ImageCanvasComponent& img = static_cast<ImageCanvasComponent&>(downFile.comp->obj->get_comp());
                 Vector2f dropPos = (img.d.p1 + img.d.p2) * 0.5f;
 
+                // Check before the bytes become a resource: a resource is
+                // stored in the canvas and sent to every collab peer.
+                if(!ResourceManager::is_canvas_image(downFile.downData->str)) {
+                    Logger::get().log("WORLDFATAL", "The URL is not a PNG, JPEG or SVG image");
+                    auto& parentLayerComponents = downFile.comp->obj->parentLayer->get_layer().components;
+                    parentLayerComponents->erase(parentLayerComponents, downFile.comp->obj->objInfo);
+                    return true;
+                }
                 ResourceData newResource;
                 newResource.data = std::make_shared<std::string>(downFile.downData->str);
                 newResource.name = downFile.downData->fileName;
@@ -907,7 +915,23 @@ void DrawingProgram::add_file_to_canvas_by_path(const std::filesystem::path& fil
         return;
 
     if(layerMan.is_a_layer_being_edited()) {
-        NetworkingObjects::NetObjTemporaryPtr<ResourceData> imageTempPtr = world.rMan.add_resource_file(filePath);
+        // Only images go on the canvas. Any other file used to be embedded
+        // as an opaque attachment (and sent to collab peers); it is refused.
+        ResourceData fileResource;
+        fileResource.name = filePath.filename().string();
+        fileResource.data = std::make_shared<std::string>();
+        try {
+            *fileResource.data = read_file_to_string(filePath);
+        }
+        catch(...) {
+            Logger::get().log("USERINFO", "Could not open " + fileResource.name);
+            return;
+        }
+        if(!ResourceManager::is_canvas_image(*fileResource.data)) {
+            Logger::get().log("USERINFO", fileResource.name + " is not a supported image. Use PNG, JPEG or SVG.");
+            return;
+        }
+        NetworkingObjects::NetObjTemporaryPtr<ResourceData> imageTempPtr = world.rMan.add_resource(fileResource);
         if(imageTempPtr) {
             NetworkingObjects::NetObjID imageID = imageTempPtr.get_net_id();
             ResourceDisplay* display = world.rMan.get_display_data(imageID);
@@ -1279,6 +1303,10 @@ CanvasComponentContainer::ObjInfo* DrawingProgram::add_file_to_canvas_by_data(co
         ResourceData newResource;
         newResource.data = std::make_shared<std::string>(fileBuffer);
         newResource.name = fileName;
+        if(!ResourceManager::is_canvas_image(*newResource.data)) {
+            Logger::get().log("USERINFO", fileName + " is not a supported image. Use PNG, JPEG or SVG.");
+            return nullptr;
+        }
         NetworkingObjects::NetObjID imageID = world.rMan.add_resource(newResource).get_net_id();
         ResourceDisplay* display = world.rMan.get_display_data(imageID);
         Vector2f imTrueDim = display->get_dimensions();
