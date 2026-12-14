@@ -233,9 +233,24 @@ function tickRuntime(dt) {
     const c = it.c, r = c.rt;
     if (!r || r.state !== 'ready') continue;
     if (c.t === 'rig') {
-      if (c.touch) { if (r.clip >= 0) RT._rig_play(r.id, r.clip, 1); c.touch = false; }
-      const advancing = c.playMode === 0 ? c.playing !== false : RT._rig_is_playing(r.id);
+      if (c.touch) {
+        if (r.clip >= 0) { RT._rig_play(r.id, r.clip, 1); r.ev = false; r.oneShot = true; r.hold = c.playMode !== 0; }
+        c.touch = false;
+      }
+      // An event's clip cuts over whatever is playing (EVENTS.md).
+      if (c.evPlay) {
+        const row = c.evPlay; c.evPlay = null;
+        const ci = row.clip ? r.names.indexOf(row.clip) : r.clip;
+        if (ci >= 0) { RT._rig_play(r.id, ci, row.loop ? 0 : 1); r.ev = true; r.oneShot = !row.loop; r.hold = !!row.hold; }
+      }
+      const advancing = (r.ev || r.oneShot) ? !!RT._rig_is_playing(r.id)
+                      : c.playMode === 0 ? c.playing !== false : RT._rig_is_playing(r.id);
       if (advancing) RT._rig_update(r.id, dt);
+      if (r.oneShot && !RT._rig_is_playing(r.id)) {            // a play-once clip has just finished
+        r.oneShot = false;
+        if (!r.hold) { r.ev = false; if (c.playMode === 0 && r.clip >= 0) RT._rig_play(r.id, r.clip, 0); }
+        if (c.fireEnd) fireRows(c.fireEnd, 1);
+      }
       r.seen = false;
     } else {
       const gated = it.fxg && !it.fxg.open && c.playMode === 0;   // Anim-FX group too small on screen
@@ -345,13 +360,56 @@ function drawFxRun(a, b) {
   }
   fxRun = null;
 }
+// ---------- events (EVENTS.md): the same rules as the app's dispatcher ----------
+// Rows are [eventId, delaySeconds]. Rigs listen; waypoints, taps and clip ends fire.
+const MAX_EVENT_CHAIN = 32;
+let pendingEvents = [], arrivedAt = -1;
+function fireRows(rows, depth) { if (rows) for (const [id, delay] of rows) fireEvent(id, delay, depth); }
+function fireEvent(id, delay, depth) {
+  if (!id) return;
+  if (delay > 0) pendingEvents.push({ id, left: delay, depth }); else dispatchEvent(id, depth);
+}
+function dispatchEvent(id, depth) {
+  if (depth > MAX_EVENT_CHAIN) return;
+  for (const it of dynItems) {
+    const c = it.c;
+    if (c.t !== 'rig' || !c.listen) continue;
+    const row = c.listen.find(r => r.e === id);
+    if (row) c.evPlay = row;                 // picked up by tickRuntime, also if the rig is still loading
+  }
+}
+function tickEvents(dt) {
+  if (!pendingEvents.length) return;
+  const due = [];
+  pendingEvents = pendingEvents.filter(p => { p.left -= dt; if (p.left > 0) return true; due.push(p); return false; });
+  for (const p of due) dispatchEvent(p.id, p.depth);
+}
+function onArrived() {
+  if (arrivedAt === current) return;
+  arrivedAt = current;
+  fireRows(scene.waypoints[current].onArrive, 0);
+}
+function onLeaving() {
+  pendingEvents = [];                        // delayed events must not fire into a scene already left
+  if (arrivedAt < 0) return;
+  const n = scene.waypoints[arrivedAt]; arrivedAt = -1;
+  fireRows(n.onLeave, 0);
+}
+
 // A tap replays "on touch" rigs and effects under the pointer.
 function tapAt(px, py) {
   for (let i = dynItems.length - 1; i >= 0; i--) {
     const it = dynItems[i], c = it.c;
-    if (c.playMode !== 1 || !c.rt || c.rt.state !== 'ready') continue;
+    // A tap fires a rig's "when tapped" events whatever its play mode; the
+    // on-touch play is separate and unchanged.
+    const fires = c.t === 'rig' && c.fireTap;
+    if ((c.playMode !== 1 && !fires) || !c.rt || c.rt.state !== 'ready') continue;
     const b = screenBounds(xform(c.xf, it.parallax ? parallaxCam(it.parallax) : cam), it.lb);
-    if (px >= b[0] && px <= b[2] && py >= b[1] && py <= b[3]) { c.touch = true; return true; }
+    if (px >= b[0] && px <= b[2] && py >= b[1] && py <= b[3]) {
+      if (c.playMode === 1) c.touch = true;
+      if (fires) fireRows(c.fireTap, 0);
+      return true;
+    }
   }
   // Tap-triggered flip-books (re)start from their first frame; the box is the group's
   // content at its painted position, as in the app (the app tests the exact outlines).
@@ -937,6 +995,7 @@ function goTo(index, instant) {
   if (destA !== frameA && (instant || dest.cam.s < cam.s)) { move = null; rebase(destA); }
   const n = scene.waypoints[index], T = waypointTarget(n);
   const [sx, sy] = camCenter(cam);
+  onLeaving();
   current = index; pauseLeft = 0; guided = true;
   move = { s0: cam.s, r0: cam.r, sx, sy, T, t: 0, a0: instant ? wpAspect(index) : aspect, a1: wpAspect(index),
            dur: instant ? 0 : scene.jumpTransitionTime / Math.max(0.01, n.speed), easing: EASING[n.easing] || EASING[1] };
@@ -967,6 +1026,7 @@ function tickMove(dt) {
   if (lin >= 1) {
     setCamAbout(T.cx, T.cy, T.s, T.r); aspect = move.a1; move = null;
     applyAudioRule(current);                             // sound changes on arrival, not on departure
+    onArrived();
     const n = scene.waypoints[current];
     if (n.transition && firstEdgeFrom(current) >= 0) pauseLeft = Math.max(n.stopTime, 0.0001);
   }
@@ -1213,7 +1273,7 @@ function frame(now) {
   const dt = Math.min(0.1, (now - last) / 1000); last = now;
   frameNo++;
   resize();
-  tickMove(dt); tickFrame(); tickFlipbooks(dt); tickFxGroups(dt); tickRuntime(dt);
+  tickMove(dt); tickEvents(dt); tickFrame(); tickFlipbooks(dt); tickFxGroups(dt); tickRuntime(dt);
   stats.draws = stats.tris = stats.tilesDrawn = stats.culled = stats.fallback = stats.waiting = stats.groups = 0;
   curProg = null;
   gl.viewport(0, 0, canvas.width, canvas.height);

@@ -5,6 +5,7 @@
 #include <Helpers/Logger.hpp>
 #include "../Waypoints/Waypoint.hpp"
 #include "../Waypoints/Edge.hpp"
+#include "../CanvasComponents/SkeletalCanvasComponent.hpp"
 #include "../Waypoints/WaypointGraph.hpp"
 #include "../GUIStuff/GUIManager.hpp"
 #include "../GUIStuff/Elements/Element.hpp"
@@ -71,6 +72,7 @@ void ReaderMode::set_active(bool a) {
             audioApplyPending = false;
             audioApplyDelay   = 0.0f;
             apply_audio_rule_for(currentId.value());
+            on_arrived();   // EVENTS.md: arrival events of the starting waypoint
             // T7: entering reader mode directly onto a transition
             // point is allowed — auto-advance kicks in on the first
             // tick after this. The first node the reader actually
@@ -92,11 +94,14 @@ void ReaderMode::set_active(bool a) {
         world.main.audioEngine.stop_current();
         audioApplyPending = false;
         audioApplyDelay   = 0.0f;
+        pendingEvents.clear();
+        arrivedId.reset();
     }
     world.set_to_layout_gui_if_focus();
 }
 
 void ReaderMode::set_current(NetworkingObjects::NetObjID id) {
+    if (active) on_leaving();
     currentId = id;
     cancel_auto_advance();
     if (active) {
@@ -128,6 +133,7 @@ void ReaderMode::forward() {
 void ReaderMode::back() {
     if (!active || history.empty()) return;
     cancel_auto_advance();  // user input cancels any in-flight chain
+    on_leaving();
     currentId = history.back();
     history.pop_back();
     snap_camera_to_current();
@@ -183,6 +189,7 @@ void ReaderMode::navigate_to(NetworkingObjects::NetObjID id) {
     // A -> P1 -> P2 -> B leaves only A on the stack when at B.
     if (currentId.has_value() && !current_is_transition())
         history.push_back(currentId.value());
+    on_leaving();
     currentId = id;
     snap_camera_to_current();
     if (current_is_transition()) enter_transition_phase_for_current();
@@ -196,6 +203,7 @@ void ReaderMode::auto_advance_to(NetworkingObjects::NetObjID id) {
     //  - DOESN'T reset chainHopCount (T10 — keep counting through chain)
     //  - DOESN'T cancel the auto-advance (we ARE the auto-advance)
     if (!active) return;
+    on_leaving();
     currentId = id;
     snap_camera_to_current();
     if (current_is_transition()) enter_transition_phase_for_current();
@@ -230,6 +238,57 @@ void ReaderMode::snap_camera_to_current() {
         audioApplyDelay = compute_camera_duration_for(currentId.value());
         audioApplyPending = true;
     }
+}
+
+// ---- EVENTS.md: the dispatcher ------------------------------------------------
+
+void ReaderMode::fire_event(uint32_t eventId, float delay, int depth) {
+    if (eventId == 0) return;
+    if (delay <= 0.0f) dispatch_event(eventId, depth);
+    else pendingEvents.push_back({eventId, delay, depth});
+}
+
+void ReaderMode::fire_rows(const std::vector<EventFireRow>& rows, int depth) {
+    for (const EventFireRow& r : rows) fire_event(r.eventId, r.delay, depth);
+}
+
+void ReaderMode::tick_events(float deltaTime) {
+    if (pendingEvents.empty()) return;
+    // Take the due ones out first: delivering an event can schedule more.
+    std::vector<PendingEvent> due;
+    for (PendingEvent& p : pendingEvents) p.timeLeft -= deltaTime;
+    std::erase_if(pendingEvents, [&](const PendingEvent& p) {
+        if (p.timeLeft > 0.0f) return false;
+        due.push_back(p);
+        return true;
+    });
+    for (const PendingEvent& p : due) dispatch_event(p.id, p.depth);
+}
+
+void ReaderMode::dispatch_event(uint32_t eventId, int depth) {
+    if (!world.events.find(eventId)) return;   // deleted since it was scheduled
+    if (depth > MAX_EVENT_CHAIN) {
+        Logger::get().log("WARN", "Events: chain longer than MAX_EVENT_CHAIN, dropped \"" + world.events.name_of(eventId) + "\"");
+        return;
+    }
+    world.drawProg.deliver_canvas_event(eventId);
+}
+
+void ReaderMode::on_arrived() {
+    if (!currentId.has_value() || arrivedId == currentId) return;
+    arrivedId = currentId;
+    auto ref = world.netObjMan.get_obj_temporary_ref_from_id<Waypoint>(currentId.value());
+    if (ref) fire_rows(ref->get_on_arrive());
+}
+
+void ReaderMode::on_leaving() {
+    // Delayed events the old waypoint scheduled are dropped: they must not fire
+    // into a scene the reader has already left. Animations already playing finish.
+    pendingEvents.clear();
+    if (!arrivedId.has_value()) return;
+    auto ref = world.netObjMan.get_obj_temporary_ref_from_id<Waypoint>(arrivedId.value());
+    arrivedId.reset();
+    if (ref) fire_rows(ref->get_on_leave());
 }
 
 void ReaderMode::cancel_auto_advance() {
@@ -339,10 +398,13 @@ void ReaderMode::update(float deltaTime) {
         if (audioApplyDelay <= 0.0f) {
             audioApplyPending = false;
             audioApplyDelay   = 0.0f;
-            if (currentId.has_value())
+            if (currentId.has_value()) {
                 apply_audio_rule_for(currentId.value());
+                on_arrived();   // EVENTS.md: the camera has arrived
+            }
         }
     }
+    tick_events(deltaTime);
 
     if (phase == TransitionPhase::IDLE) return;
 

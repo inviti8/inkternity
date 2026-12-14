@@ -1,6 +1,6 @@
 # EVENTS.md — named canvas events that connect waypoints, taps and animated elements
 
-**Status:** PROPOSED (2026-12-13). Design agreed in discussion with zynx; nothing built.
+**Status:** ACCEPTED (2026-12-14). All open questions settled with zynx; build in progress.
 **Owner:** Inkternity client.
 **Related:** [WEB_EXPORT.md](WEB_EXPORT.md) (the web player must run the same events),
 [ANIMATED_IMPORTS.md](ANIMATED_IMPORTS.md) (rigs), [PHASE10.md](PHASE10.md) (flip-books),
@@ -84,8 +84,7 @@ branch choice. To keep it simple it reuses what exists:
 - It calls the same move reader mode already uses for a choice button, so transition speed,
   easing, history and the back button behave identically.
 - It does not need an edge between the two waypoints. The tree view should show these jumps
-  as a distinct kind of link so the artist can still see the flow. (Open: whether to require
-  an edge instead, which would keep the graph the single source of truth.)
+  as a distinct kind of link so the artist can still see the flow.
 
 If this proves more involved than it looks, it is the first thing to defer; nothing else in
 this doc depends on it.
@@ -150,12 +149,36 @@ and event rows together.
 4. **M4 — navigation action.** "Go to waypoint", with the tree-view link.
 5. **M5 — web.** Export the event data; dispatcher in the web player.
 
-## 13. Open questions
+## 13. Settled questions (zynx, 2026-12-14)
 
-- Should "go to waypoint" require an existing edge (§6)?
-- Should a tap that fires an event also still run the element's ON_TOUCH play, or does
-  adding a "when tapped" row replace it?
-- Does leaving a waypoint stop one-shot animations that its arrival started, or let them
-  finish?
-- Is one delay per fire row enough, or is a repeat interval wanted (fire every N seconds
-  while at a waypoint)?
+- **"Go to waypoint" does not need an edge.** Any waypoint can be the target; the tree view
+  shows the jump as its own kind of link.
+- **A "when tapped" row adds to the element's ON_TOUCH play; it does not replace it.** The
+  two are independent. An artist who wants only the event turns the play mode off.
+- **Leaving a waypoint does not stop one-shot animations its arrival started.** They finish.
+  Only pending delayed events are dropped.
+- **No repeat interval** in the first version; one delay per fire row.
+
+## 14. Build status (2026-12-14)
+
+Built (file format INFPNT000038 / 0.37.0):
+
+- Event list on the canvas (`src/Events/CanvasEvents.hpp`); File > Events… panel with
+  rename, note, usage count, Test and Delete (`src/Events/EventsGUI.*`).
+- Dispatcher in `ReaderMode` (delays, dropped on leaving, chain cap 32). Waypoints fire on
+  arrival (when the camera arrives, with the audio rule) and on leaving; rows are edited in
+  the Waypoint tool.
+- Rigs: listen rows (clip, loop, hold-or-idle), "when tapped" and "when a play-once clip
+  ends" fire rows, edited in the rig's settings. The existing clip choice is the idle clip.
+- Web: the export writes `scene.events`, waypoint `onArrive` / `onLeave`, rig `listen` /
+  `fireTap` / `fireEnd`; the player has the same dispatcher.
+
+Not built: particle, flip-book and audio listeners (M3); "go to waypoint" (M4); "canvas
+started" source; live sync of event edits to collaborators already connected (they get
+events when they join or open the file); the built-in-events view of AUTO / ON_TOUCH (the
+play modes simply keep working beside event rows).
+
+Checked: a 0.36 canvas loads, saves as 0.37 and loads again; the web dispatcher with
+injected rows on the pig rig (delayed arrival event, play once then idle, hold, clip-end
+event, leave event, delayed events dropped on leaving). Not checked: the app's menus and
+desktop playback, which need a person at the window.

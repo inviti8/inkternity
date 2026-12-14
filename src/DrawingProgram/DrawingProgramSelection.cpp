@@ -1,3 +1,4 @@
+#include "../Events/EventsGUI.hpp"
 #include "DrawingProgramSelection.hpp"
 #include "DrawingProgram.hpp"
 #include "../World.hpp"
@@ -110,6 +111,17 @@ bool DrawingProgramSelection::render_single_skeletal_settings(Toolbar& t) {
                 info->obj->commit_update_dont_invalidate_cache(drawP); // selected → not in cache
                 info->obj->send_comp_update(drawP, false);             // net-sync the new mode
             });
+        // EVENTS.md — what the rig reacts to and what it fires. The clip chosen
+        // above is its idle clip.
+        {
+            auto rigChanged = [this, info] {
+                info->obj->commit_update_dont_invalidate_cache(drawP);
+                info->obj->send_comp_update(drawP, false);
+            };
+            EventsGUI::rig_listen_rows(gui, drawP.world, &sk.d.listenRows, clips, rigChanged);
+            EventsGUI::fire_rows(gui, drawP.world, "rig tap", "When tapped, fire:", &sk.d.fireOnTap, rigChanged);
+            EventsGUI::fire_rows(gui, drawP.world, "rig end", "When a play-once clip ends, fire:", &sk.d.fireOnEnd, rigChanged);
+        }
         // Re-skin: swap the rig's texture atlas (pick the new "…_tex.json"; its
         // "…_tex.png" sibling is loaded too), keeping the skeleton + animations. The
         // dialog callback can run off-thread, so it only queues the request.

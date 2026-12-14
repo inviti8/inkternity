@@ -34,6 +34,7 @@
 #include "RichText/TextStyleModifier.hpp"
 #include "VersionConstants.hpp"
 #include "World.hpp"
+#include "Events/EventsGUI.hpp"
 #ifndef __EMSCRIPTEN__
 #include "Export/WebExportJob.hpp"
 #include "Export/WebPublish.hpp"
@@ -282,6 +283,29 @@ void Toolbar::layout_run() {
             else if(webExportGui.open)
                 web_export_gui();
 #endif
+            else if(eventsPanelOpen)
+                center_obstructing_window_gui("Events panel GUI", CLAY_SIZING_FIXED(520), CLAY_SIZING_FIT(0, 640), [&] {
+                    gui.clipping_element<ScrollArea>("events panel scroll", ScrollArea::Options{
+                        .scrollVertical = true,
+                        .clipVertical = true,
+                        .scrollbarY = ScrollArea::ScrollbarType::NORMAL,
+                        .innerContent = [&](const ScrollArea::InnerContentParameters&) {
+                            CLAY_AUTO_ID({
+                                .layout = {
+                                    .sizing = {.width = CLAY_SIZING_GROW(0), .height = CLAY_SIZING_FIT(0)},
+                                    .childGap = io.theme->childGap1,
+                                    .layoutDirection = CLAY_TOP_TO_BOTTOM
+                                }
+                            }) {
+                                EventsGUI::events_panel(gui, *main.world);
+                            }
+                        }
+                    });
+                    text_button(gui, "events close", "Close", {
+                        .wide = true,
+                        .onClick = [&] { eventsPanelOpen = false; gui.set_to_layout(); }
+                    });
+                });
             else if(optionsMenuOpen)
                 options_menu();
             else if(main.world->clientStillConnecting)
@@ -1118,6 +1142,8 @@ void Toolbar::top_toolbar() {
                                     });
                                     #endif
                                 });
+
+                                menu_popup_text_button("events panel", "Events…", [&] { eventsPanelOpen = true; main.g.gui.set_to_layout(); });
 
                                 // Export ›  — take content out of the canvas.
                                 menu_group_button(FileMenuSubmenu::EXPORT, "Export", [&] {

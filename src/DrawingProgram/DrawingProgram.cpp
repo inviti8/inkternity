@@ -1139,6 +1139,16 @@ void DrawingProgram::trigger_touch_particles(Vector2f camPos) {
 #endif
 }
 
+void DrawingProgram::deliver_canvas_event(uint32_t eventId) {
+    // Rigs are all in updateableComponents (the animating set).
+    for (auto* info : updateableComponents) {
+        if (!info) continue;
+        CanvasComponent& comp = info->obj->get_comp();
+        if (comp.get_type() == CanvasComponentType::SKELETAL)
+            static_cast<SkeletalCanvasComponent&>(comp).on_event(eventId);
+    }
+}
+
 void DrawingProgram::trigger_touch_skeletal(Vector2f camPos) {
 #ifdef HVYM_HAS_DRAGONBONES
     using namespace SCollision;
@@ -1159,9 +1169,12 @@ void DrawingProgram::trigger_touch_skeletal(Vector2f camPos) {
         CanvasComponent& comp = info->obj->get_comp();
         if (comp.get_type() != CanvasComponentType::SKELETAL) continue;
         SkeletalCanvasComponent& sc = static_cast<SkeletalCanvasComponent&>(comp);
-        if (sc.d.playMode != SKELETAL_PLAY_ON_TOUCH) continue;
-        if (info->obj->collides_with_world_coords(world.drawData.cam.c, cCWorld))
-            sc.trigger_touch();
+        // EVENTS.md: a tap fires the rig's "when tapped" rows whatever its play
+        // mode; the ON_TOUCH play stays as it was and is independent of them.
+        if (sc.d.playMode != SKELETAL_PLAY_ON_TOUCH && sc.d.fireOnTap.empty()) continue;
+        if (!info->obj->collides_with_world_coords(world.drawData.cam.c, cCWorld)) continue;
+        if (sc.d.playMode == SKELETAL_PLAY_ON_TOUCH) sc.trigger_touch();
+        world.readerMode.fire_rows(sc.d.fireOnTap);
     }
 #else
     (void)camPos;

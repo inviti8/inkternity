@@ -9,6 +9,7 @@
 #include "Waypoints/WaypointGraph.hpp"
 #include "Waypoints/TreeView.hpp"
 #include "ReaderMode/ReaderMode.hpp"
+#include "Events/CanvasEvents.hpp"
 #include "ResourceManager.hpp"
 #include "DrawingProgram/DrawingProgram.hpp"
 #include "Toolbar.hpp"
@@ -88,6 +89,8 @@ class World {
         WaypointGraph wpGraph;
         TreeView treeView;
         ReaderMode readerMode;
+        // EVENTS.md — the canvas's named events (saved from 0.37.0).
+        CanvasEvents events;
         GridManager gridMan;
 
         std::deque<Toolbar::ChatMessage> chatMessages;

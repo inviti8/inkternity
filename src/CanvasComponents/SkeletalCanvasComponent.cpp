@@ -28,12 +28,15 @@ CanvasComponentType SkeletalCanvasComponent::get_type() const {
 // running binary, so the new playMode field is written unconditionally.
 void SkeletalCanvasComponent::save(cereal::PortableBinaryOutputArchive& a) const {
     a(d.skeletonResId, d.atlasJsonResId, d.atlasPngResId, d.pos, d.scale, d.clip, d.playing, d.halfExtent, d.playMode);
+    a(d.listenRows, d.fireOnTap, d.fireOnEnd);   // EVENTS.md
 }
 void SkeletalCanvasComponent::load(cereal::PortableBinaryInputArchive& a) {
     a(d.skeletonResId, d.atlasJsonResId, d.atlasPngResId, d.pos, d.scale, d.clip, d.playing, d.halfExtent, d.playMode);
+    a(d.listenRows, d.fireOnTap, d.fireOnEnd);   // EVENTS.md
 }
 void SkeletalCanvasComponent::save_file(cereal::PortableBinaryOutputArchive& a) const {
     a(d.skeletonResId, d.atlasJsonResId, d.atlasPngResId, d.pos, d.scale, d.clip, d.playing, d.halfExtent, d.playMode);
+    a(d.listenRows, d.fireOnTap, d.fireOnEnd);   // EVENTS.md
 }
 void SkeletalCanvasComponent::load_file(cereal::PortableBinaryInputArchive& a, VersionNumber version) {
     a(d.skeletonResId, d.atlasJsonResId, d.atlasPngResId, d.pos, d.scale, d.clip, d.playing, d.halfExtent);
@@ -42,6 +45,9 @@ void SkeletalCanvasComponent::load_file(cereal::PortableBinaryInputArchive& a, V
         a(d.playMode);
     else
         d.playMode = SKELETAL_PLAY_AUTO;
+    // EVENTS.md rows added in INFPNT000038 (0.37.0).
+    if (version >= VersionNumber(0, 37, 0))
+        a(d.listenRows, d.fireOnTap, d.fireOnEnd);
 }
 
 std::unique_ptr<CanvasComponent> SkeletalCanvasComponent::get_data_copy() const {
@@ -108,8 +114,25 @@ void SkeletalCanvasComponent::update(DrawingProgram& drawP) {
 
     // A reader-mode tap always (re)plays the clip once, regardless of mode.
     if (pendingTouch) {
-        if (!activeClip.empty()) rig->play(activeClip, 1);
+        if (!activeClip.empty()) {
+            rig->play(activeClip, 1);
+            eventDriven = false; oneShotRunning = true;
+            oneShotHold = (d.playMode != SKELETAL_PLAY_AUTO);   // as before: a touch rig rests on the last frame
+        }
         pendingTouch = false;
+    }
+    // EVENTS.md — an event's clip cuts over whatever is playing.
+    if (pendingEventPlay) {
+        const RigListenRow row = *pendingEventPlay;
+        pendingEventPlay.reset();
+        const std::string clip = row.clip.empty() ? activeClip : row.clip;
+        const auto names = rig->animationNames();
+        if (!clip.empty() && std::find(names.begin(), names.end(), clip) != names.end()) {
+            rig->play(clip, row.loop ? 0 : 1);
+            eventDriven = true;
+            oneShotRunning = !row.loop;
+            oneShotHold = row.holdLast;
+        }
     }
 
     // Should the rig advance (and redraw) this frame?
@@ -117,7 +140,8 @@ void SkeletalCanvasComponent::update(DrawingProgram& drawP) {
     //  ON_TOUCH: only while a triggered one-shot is still running — at rest (setup
     //            pose or holding the last frame) it neither ticks nor invalidates,
     //            so a resting rig costs nothing.
-    const bool advancing = (d.playMode == SKELETAL_PLAY_AUTO) ? d.playing
+    const bool advancing = (eventDriven || oneShotRunning) ? rig->isPlaying()
+                         : (d.playMode == SKELETAL_PLAY_AUTO) ? d.playing
                                                               : rig->isPlaying();
 
     const auto now = std::chrono::steady_clock::now();
@@ -138,6 +162,29 @@ void SkeletalCanvasComponent::update(DrawingProgram& drawP) {
     // resting ON_TOUCH rig).
     if (advancing || !rigBoundsKnown)
         refresh_rig_bounds();
+
+    // A play-once clip has just finished.
+    if (oneShotRunning && !rig->isPlaying()) {
+        oneShotRunning = false;
+        if (!oneShotHold) {
+            // Back to idle: the looping idle clip for an AUTO rig, rest for a touch rig.
+            eventDriven = false;
+            if (d.playMode == SKELETAL_PLAY_AUTO && !activeClip.empty()) rig->play(activeClip, 0);
+        }
+        // One more redraw so the final pose (or the first idle frame) is what stays on screen.
+        drawP.invalidate_cache_at_component(&(*compContainer->objInfo));
+        if (!d.fireOnEnd.empty() && drawP.world.readerMode.is_active())
+            drawP.world.readerMode.fire_rows(d.fireOnEnd, 1);
+    }
+#endif
+}
+
+void SkeletalCanvasComponent::on_event(uint32_t eventId) {
+#ifdef HVYM_HAS_DRAGONBONES
+    for (const RigListenRow& row : d.listenRows)
+        if (row.eventId == eventId) { pendingEventPlay = row; return; }
+#else
+    (void)eventId;
 #endif
 }
 

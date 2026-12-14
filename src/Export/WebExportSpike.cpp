@@ -841,6 +841,20 @@ json export_component(Ctx& cx, CanvasComponentContainer& cont) {
             j["clip"] = sk.d.clip;              // "" = the rig's first clip
             j["playMode"] = sk.d.playMode;      // 0 auto (loop), 1 on touch
             j["playing"] = sk.d.playing;
+            // EVENTS.md: what the rig reacts to and fires. `clip` above is its idle clip.
+            if (!sk.d.listenRows.empty()) {
+                json rows = json::array();
+                for (const auto& r : sk.d.listenRows)
+                    if (r.eventId) rows.push_back(json{{"e", r.eventId}, {"clip", r.clip}, {"loop", r.loop}, {"hold", r.holdLast}});
+                j["listen"] = rows;
+            }
+            auto fire_rows = [](const std::vector<EventFireRow>& in) {
+                json rows = json::array();
+                for (const auto& r : in) if (r.eventId) rows.push_back(json::array({r.eventId, r.delay}));
+                return rows;
+            };
+            if (!sk.d.fireOnTap.empty()) j["fireTap"] = fire_rows(sk.d.fireOnTap);
+            if (!sk.d.fireOnEnd.empty()) j["fireEnd"] = fire_rows(sk.d.fireOnEnd);
             break;
         }
         case CanvasComponentType::PARTICLE: {
@@ -1355,6 +1369,13 @@ bool export_world(World& world, const std::filesystem::path& outDir,
                 if (!clip.empty()) { n["audio"] = clip; n["audioLoops"] = w.get_audio_loops(); cx.st.audioClips++; }
             }
             if (w.get_stop_audio()) n["stopAudio"] = true;
+            // EVENTS.md: rows are [eventId, delaySeconds].
+            for (const auto& [key, rows] : {std::pair<const char*, const std::vector<EventFireRow>*>{"onArrive", &w.get_on_arrive()},
+                                            std::pair<const char*, const std::vector<EventFireRow>*>{"onLeave", &w.get_on_leave()}}) {
+                json out = json::array();
+                for (const auto& r : *rows) if (r.eventId) out.push_back(json::array({r.eventId, r.delay}));
+                if (!out.empty()) n[key] = out;
+            }
             if (auto skin = w.get_skin()) {
                 SkPixmap pm;
                 SkBitmap tmp;
@@ -1399,6 +1420,11 @@ bool export_world(World& world, const std::filesystem::path& outDir,
     scene["anchors"] = std::move(anchors);
 
     scene["title"] = g_siteTitle;
+    if (!world.events.list.empty()) {     // EVENTS.md: names are for people reading the file; the player uses ids
+        json ev = json::array();
+        for (const auto& e : world.events.list) ev.push_back(json{{"id", e.id}, {"name", e.name}});
+        scene["events"] = ev;
+    }
     if (g_siteLandscape) scene["orientation"] = "landscape";
     const std::string text = scene.dump();
     write_bytes(outDir / "scene.json", text.data(), text.size());

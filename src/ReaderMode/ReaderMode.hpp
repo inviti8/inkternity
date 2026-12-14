@@ -5,6 +5,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "../Events/CanvasEvents.hpp"
 
 class World;
 namespace GUIStuff { class GUIManager; }
@@ -126,6 +127,29 @@ class ReaderMode {
         // resets on any user-driven nav, increments on each
         // auto-advance step, and bails when it exceeds this cap.
         static constexpr int MAX_TRANSITION_CHAIN = 32;
+
+    public:
+        // ---- EVENTS.md: the dispatcher -------------------------------------
+        // Fire an event now or after `delay` seconds. `depth` counts how many
+        // events one original cause has set off in a row; past MAX_EVENT_CHAIN
+        // the event is dropped, so a loop cannot run away.
+        static constexpr int MAX_EVENT_CHAIN = 32;
+        void fire_event(uint32_t eventId, float delay = 0.0f, int depth = 0);
+        void fire_rows(const std::vector<EventFireRow>& rows, int depth = 0);
+        // The Events panel's "Test" button: delivers the event to its listeners
+        // straight away, in reader mode or not.
+        void test_fire(uint32_t eventId) { dispatch_event(eventId, 0); }
+
+    private:
+        struct PendingEvent { uint32_t id; float timeLeft; int depth; };
+        std::vector<PendingEvent> pendingEvents;
+        // The waypoint whose arrival events have fired; its leaving events fire
+        // when the reader moves on.
+        std::optional<NetworkingObjects::NetObjID> arrivedId;
+        void dispatch_event(uint32_t eventId, int depth);
+        void on_arrived();
+        void on_leaving();
+        void tick_events(float deltaTime);
 
         enum class TransitionPhase : uint8_t {
             IDLE,            // not on a transition, or chain finished

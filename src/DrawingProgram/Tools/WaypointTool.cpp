@@ -1,3 +1,4 @@
+#include "../../Events/EventsGUI.hpp"
 #include "WaypointTool.hpp"
 
 #include "../DrawingProgram.hpp"
@@ -246,6 +247,10 @@ void gui_audio_block(GUIStuff::GUIManager& gui,
     const double totalMB = totalBytes / (1024.0 * 1024.0);
     const double capMB   = Waypoint::TOTAL_AUDIO_BUDGET_BYTES / (1024.0 * 1024.0);
     text_label(gui, std::format("Canvas audio: {:.1f} MB / {:.1f} MB", totalMB, capMB));
+
+    // EVENTS.md — events this waypoint fires in reader mode.
+    EventsGUI::fire_rows(gui, world, "on arrive", "On arrival, fire:", &wpRef->mutable_on_arrive(), nullptr);
+    EventsGUI::fire_rows(gui, world, "on leave", "On leaving, fire:", &wpRef->mutable_on_leave(), nullptr);
 }
 }  // namespace
 

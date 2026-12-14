@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 #include "../CoordSpaceHelper.hpp"
+#include "../Events/CanvasEvents.hpp"
 
 // PHASE2 M5 — fixed set of CSS-style easing presets for the per-waypoint
 // reader-mode transition curve. Stored as a uint8 in the file; resolved
@@ -226,6 +227,15 @@ class Waypoint {
         // Caller gates on file version >= 0.35.0.
         void load_button_transform_from_archive(cereal::PortableBinaryInputArchive& a, VersionNumber version);
 
+        // EVENTS.md — events fired when the reader arrives here (after the camera
+        // move ends) and when they leave. Saved from 0.37.0. Not yet sent live to
+        // collaborators already connected; they get them when they join.
+        std::vector<EventFireRow>& mutable_on_arrive()             { return onArrive; }
+        const std::vector<EventFireRow>& get_on_arrive() const     { return onArrive; }
+        std::vector<EventFireRow>& mutable_on_leave()              { return onLeave; }
+        const std::vector<EventFireRow>& get_on_leave() const      { return onLeave; }
+        void load_events_from_archive(cereal::PortableBinaryInputArchive& a, VersionNumber version);
+
         static void register_class(World& w);
 
     private:
@@ -251,4 +261,5 @@ class Waypoint {
         NetworkingObjects::NetObjID audioId{};
         bool                        audioLoops = false;
         bool                        stopAudio  = false;
+        std::vector<EventFireRow> onArrive, onLeave;
 };

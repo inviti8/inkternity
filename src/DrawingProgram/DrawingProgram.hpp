@@ -95,6 +95,8 @@ class DrawingProgram {
         void trigger_touch_particles(Vector2f camPos);
         // ANIMATED_IMPORTS — trigger any SKELETAL_PLAY_ON_TOUCH rigs under a
         // cam-space point (reader-mode tap). No-op without DragonBones.
+        // EVENTS.md — hand an event to every listening element (rigs so far).
+        void deliver_canvas_event(uint32_t eventId);
         void trigger_touch_skeletal(Vector2f camPos);
 
         // ANIMATED_IMPORTS Phase 3 — group→PSD export. Requested from a menu/file-dialog

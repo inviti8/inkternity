@@ -270,6 +270,8 @@ class Toolbar {
         bool aiConsentPopoverOpen = false;
         bool aiPaymentConsented = false;
 
+        // File > Events… (docs/design/EVENTS.md 8).
+        bool eventsPanelOpen = false;
         // File > Export > Export for Web (docs/design/WEB_EXPORT.md 3.9).
         struct WebExportGui {
             bool open = false;
