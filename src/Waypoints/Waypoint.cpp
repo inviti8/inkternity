@@ -161,10 +161,12 @@ void Waypoint::save_file(cereal::PortableBinaryOutputArchive& a) const {
     a(buttonPos, buttonPosCustom, buttonScale);
     // EVENTS.md — fire rows. Written from v0.37; the load path gates on >= 0.37.
     a(onArrive, onLeave);
+    a(goHereOn);   // 0.39.0
 }
 
-void Waypoint::load_events_from_archive(cereal::PortableBinaryInputArchive& a, VersionNumber) {
+void Waypoint::load_events_from_archive(cereal::PortableBinaryInputArchive& a, VersionNumber version) {
     a(onArrive, onLeave);
+    if (version >= VersionNumber(0, 39, 0)) a(goHereOn);
 }
 
 void Waypoint::load_button_transform_from_archive(cereal::PortableBinaryInputArchive& a, VersionNumber) {
@@ -339,7 +341,7 @@ void Waypoint::write_constructor_data(const NetObjTemporaryPtr<Waypoint>& o, cer
     a(o->stopAudio);
     // WAYPOINT_BUTTON_TRANSFORM.md — include nav-button placement in the snapshot.
     a(o->buttonPos, o->buttonPosCustom, o->buttonScale);
-    a(o->onArrive, o->onLeave);   // EVENTS.md
+    a(o->onArrive, o->onLeave, o->goHereOn);   // EVENTS.md
 }
 
 void Waypoint::register_class(World& w) {
@@ -366,7 +368,7 @@ void Waypoint::register_class(World& w) {
         a(o->audioLoops);
         a(o->stopAudio);
         a(o->buttonPos, o->buttonPosCustom, o->buttonScale);
-        a(o->onArrive, o->onLeave);   // EVENTS.md
+        a(o->onArrive, o->onLeave, o->goHereOn);   // EVENTS.md
         o->buttonScale = std::clamp(o->buttonScale, BUTTON_SCALE_MIN, BUTTON_SCALE_MAX);
         canvas_scale_up_check(*o, w, c);
     };

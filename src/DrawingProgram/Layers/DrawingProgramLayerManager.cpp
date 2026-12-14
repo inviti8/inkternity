@@ -178,6 +178,11 @@ void DrawingProgramLayerManager::update_flipbook_playback(float deltaTime, bool 
     layerTreeRoot->update_flipbook_playback(deltaTime, viewerActive, drawData, editing);
 }
 
+void DrawingProgramLayerManager::deliver_event(uint32_t eventId) {
+    if(layerTreeRoot)
+        layerTreeRoot->deliver_event(eventId);
+}
+
 void DrawingProgramLayerManager::trigger_touch_flipbooks(const CoordSpaceHelper& camCoords, const SCollision::ColliderCollection<WorldScalar>& tapCollider) {
     if(layerTreeRoot)
         layerTreeRoot->trigger_touch_flipbook(camCoords, tapCollider);

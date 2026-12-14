@@ -89,6 +89,8 @@ class DrawingProgramLayerManagerGUI {
         bool sectionFlipbookOpen = false;
         bool sectionAnimFxOpen = false;
         bool sectionRigOpen = true;
+        bool sectionFxOpen = true;
+        uint32_t flipbookPlayEventUi = 0, flipbookStopEventUi = 0;   // the two pickers' own storage
         bool sectionParallaxOpen = false;
 
         std::set<GUIStuff::TreeListingObjIndexList> selectedLayerIndices;

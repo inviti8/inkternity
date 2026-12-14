@@ -234,6 +234,10 @@ class Waypoint {
         const std::vector<EventFireRow>& get_on_arrive() const     { return onArrive; }
         std::vector<EventFireRow>& mutable_on_leave()              { return onLeave; }
         const std::vector<EventFireRow>& get_on_leave() const      { return onLeave; }
+        // EVENTS.md §6 — "go to waypoint" as an action: when one of these events
+        // fires in reader mode, the reader is taken here (delay unused). 0.39.0.
+        std::vector<EventFireRow>& mutable_go_here_on()            { return goHereOn; }
+        const std::vector<EventFireRow>& get_go_here_on() const    { return goHereOn; }
         void load_events_from_archive(cereal::PortableBinaryInputArchive& a, VersionNumber version);
 
         static void register_class(World& w);
@@ -261,5 +265,5 @@ class Waypoint {
         NetworkingObjects::NetObjID audioId{};
         bool                        audioLoops = false;
         bool                        stopAudio  = false;
-        std::vector<EventFireRow> onArrive, onLeave;
+        std::vector<EventFireRow> onArrive, onLeave, goHereOn;
 };

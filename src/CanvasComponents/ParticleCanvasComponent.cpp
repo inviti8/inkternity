@@ -130,7 +130,14 @@ void ParticleCanvasComponent::update(DrawingProgram& drawP) {
     rt->lastVisible = visible;
     const bool done = rt->started && rt->emptyFrames > 15;
 
-    if (pendingTouch) {
+    if (pendingStop) {          // EVENTS.md: an event stops the effect where it is
+        rt->pm->ClearAll();
+        rt->started = false;
+        rt->emptyFrames = 0;
+        pendingStop = false;
+        pendingTouch = false;
+        drawP.invalidate_cache_at_component(&(*compContainer->objInfo));
+    } else if (pendingTouch) {
         play_effect();          // a touch always (re)plays, regardless of mode
         pendingTouch = false;
     } else if (d.playMode == PARTICLE_PLAY_AUTO && becameVisible && (!rt->started || done)) {
@@ -186,6 +193,13 @@ ParticleCanvasComponent::ParticleCanvasComponent() = default;
 ParticleCanvasComponent::~ParticleCanvasComponent() = default;
 
 void ParticleCanvasComponent::trigger_touch() { pendingTouch = true; }
+void ParticleCanvasComponent::on_event(uint32_t eventId) {
+    auto has = [eventId](const std::vector<EventFireRow>& rows) {
+        return std::any_of(rows.begin(), rows.end(), [eventId](const EventFireRow& r) { return r.eventId == eventId; });
+    };
+    if (has(d.stopOn)) pendingStop = true;
+    else if (has(d.startOn)) pendingTouch = true;
+}
 void ParticleCanvasComponent::set_auto_play_gate(bool open) { autoPlayGateOpen = open; }
 
 void ParticleCanvasComponent::get_used_resources(std::unordered_set<NetworkingObjects::NetObjID>& resourceSet) const {
@@ -251,13 +265,16 @@ void ParticleCanvasComponent::set_data_from(const CanvasComponent& other) {
 
 void ParticleCanvasComponent::save(cereal::PortableBinaryOutputArchive& a) const {
     a(d.libraryResourceId, d.effectName, d.seed, d.localScale, d.radius, d.playMode, d.boundsScale);
+    a(d.startOn, d.stopOn);   // EVENTS.md
 }
 void ParticleCanvasComponent::load(cereal::PortableBinaryInputArchive& a) {
     a(d.libraryResourceId, d.effectName, d.seed, d.localScale, d.radius, d.playMode, d.boundsScale);
+    a(d.startOn, d.stopOn);   // EVENTS.md
     rt.reset();
 }
 void ParticleCanvasComponent::save_file(cereal::PortableBinaryOutputArchive& a) const {
     a(d.libraryResourceId, d.effectName, d.seed, d.localScale, d.radius, d.playMode, d.boundsScale);
+    a(d.startOn, d.stopOn);   // EVENTS.md
 }
 void ParticleCanvasComponent::load_file(cereal::PortableBinaryInputArchive& a, VersionNumber version) {
     if (version < VersionNumber(0, 14, 0)) {
@@ -279,6 +296,8 @@ void ParticleCanvasComponent::load_file(cereal::PortableBinaryInputArchive& a, V
             a(d.boundsScale);
         else
             d.boundsScale = 1.0f;
+        if (version >= VersionNumber(0, 39, 0))   // EVENTS.md start/stop rows added in INFPNT000040
+            a(d.startOn, d.stopOn);
     }
     rt.reset();
 }

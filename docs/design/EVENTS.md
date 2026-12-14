@@ -195,3 +195,23 @@ desktop playback, which need a person at the window.
   format INFPNT000039 / 0.38.0; 0.37.0 files load, with their rows as "any clip".
 - The section also shows in the layer properties when the layer holds exactly one rig, in
   its own scrolling box (the layer panel has a fixed height).
+
+### M3 (part) and M4 (2026-12-14) — file format INFPNT000040 / 0.39.0
+
+- **Go to waypoint.** The *waypoint* listens: "Bring the reader here when:" rows in the
+  Waypoint tool (`Waypoint::goHereOn`). The dispatcher calls `navigate_to`, so history, back
+  and transitions behave as for a choice button; no edge needed. Storing the link on the
+  target avoids a waypoint reference that could rot. The tree view does not draw these
+  jumps yet.
+- **Particle effects.** `startOn` / `stopOn` rows on the component (a start replays the
+  effect, as a tap does; stop clears it). Edited when the effect is selected, or in the
+  layer properties when the layer holds one effect.
+- **Flip-books.** One "play" and one "stop" event id on the folder (`DisplayData`), set in
+  the Flip-Book section. Play restarts from the first frame; stop resets to it.
+- Web export and player carry all three.
+
+Checked: 0.36 and 0.38 files load and save as 0.39; in the web player with injected data,
+effects stop and start, a flip-book is set playing, and an event navigates with history so
+back returns. Not checked: the app's menus and desktop behaviour.
+
+Still not built: audio as an event action; the tree-view link for event jumps; live sync.

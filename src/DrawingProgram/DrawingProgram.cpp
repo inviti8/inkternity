@@ -1146,7 +1146,10 @@ void DrawingProgram::deliver_canvas_event(uint32_t eventId) {
         CanvasComponent& comp = info->obj->get_comp();
         if (comp.get_type() == CanvasComponentType::SKELETAL)
             static_cast<SkeletalCanvasComponent&>(comp).on_event(eventId);
+        else if (comp.get_type() == CanvasComponentType::PARTICLE)
+            static_cast<ParticleCanvasComponent&>(comp).on_event(eventId);
     }
+    layerMan.deliver_event(eventId);   // flip-book groups
 }
 
 void DrawingProgram::trigger_touch_skeletal(Vector2f camPos) {

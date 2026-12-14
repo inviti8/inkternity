@@ -1,4 +1,5 @@
 #pragma once
+#include "../Events/CanvasEvents.hpp"
 #include "CanvasComponent.hpp"
 #include "../CoordSpaceHelper.hpp"
 #include <Helpers/SCollision.hpp>
@@ -66,7 +67,11 @@ class ParticleCanvasComponent : public CanvasComponent {
             float radius = 600.0f;                          // local half-extent (derived from scale in create_collider)
             uint8_t playMode = PARTICLE_PLAY_AUTO;          // ParticlePlayMode
             float boundsScale = 1.0f;                       // artist multiplier on the clip/spread margin (particle brush)
+            // EVENTS.md (0.39.0): events that start (replay) and stop the effect. Delay unused.
+            std::vector<EventFireRow> startOn, stopOn;
         } d;
+        // EVENTS.md — an event arrived; acted on at the next update().
+        void on_event(uint32_t eventId);
 
     private:
         virtual void draw(SkCanvas* canvas, const DrawData& drawData, const std::shared_ptr<void>& predrawData) const override;
@@ -91,6 +96,7 @@ class ParticleCanvasComponent : public CanvasComponent {
         struct Runtime;
         mutable std::unique_ptr<Runtime> rt;
         bool pendingTouch = false;  // a trigger_touch() awaiting the next update
+        bool pendingStop = false;   // an event asked the effect to stop
         // Scale-aware "on view" gate, driven by the enclosing Anim-FX group.
         // Transient (not serialized); defaults open so a groupless particle keeps
         // its legacy always-when-visible AUTO behavior. See set_auto_play_gate.

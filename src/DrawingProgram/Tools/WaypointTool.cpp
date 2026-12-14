@@ -251,6 +251,8 @@ void gui_audio_block(GUIStuff::GUIManager& gui,
     // EVENTS.md — events this waypoint fires in reader mode.
     EventsGUI::fire_rows(gui, world, "on arrive", "On arrival, fire:", &wpRef->mutable_on_arrive(), nullptr);
     EventsGUI::fire_rows(gui, world, "on leave", "On leaving, fire:", &wpRef->mutable_on_leave(), nullptr);
+    // EVENTS.md §6 — an event can bring the reader here (a tap on an element as a branch choice).
+    EventsGUI::fire_rows(gui, world, "go here", "Bring the reader here when:", &wpRef->mutable_go_here_on(), nullptr, false);
 }
 }  // namespace
 

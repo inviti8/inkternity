@@ -77,6 +77,7 @@ class DrawingProgramLayerManager {
         // PHASE10 Feature B: per-frame flip-book playback tick + ON_TOUCH
         // dispatch. Thin walkers over the tree (see the ListItem methods).
         void update_flipbook_playback(float deltaTime, bool viewerActive, const DrawData& drawData);
+        void deliver_event(uint32_t eventId);   // EVENTS.md: to flip-book groups
         void trigger_touch_flipbooks(const CoordSpaceHelper& camCoords, const SCollision::ColliderCollection<WorldScalar>& tapCollider);
         // True if the current edit target actually parallaxes (non-zero
         // depth AND inside an active parallax group) — editing is locked

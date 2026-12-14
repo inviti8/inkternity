@@ -272,6 +272,19 @@ void ReaderMode::dispatch_event(uint32_t eventId, int depth) {
         return;
     }
     world.drawProg.deliver_canvas_event(eventId);
+    // "Go to waypoint" (EVENTS.md §6): the first waypoint that asks for this event
+    // takes the reader, through the same move a choice button makes.
+    if (active) {
+        if (auto& nodes = world.wpGraph.get_nodes()) {
+            for (auto& info : *nodes) {
+                const auto& rows = info.obj->get_go_here_on();
+                if (std::none_of(rows.begin(), rows.end(), [eventId](const EventFireRow& r) { return r.eventId == eventId; })) continue;
+                const auto target = info.obj.get_net_id();
+                if (!currentId.has_value() || currentId.value() != target) navigate_to(target);
+                break;
+            }
+        }
+    }
 }
 
 void ReaderMode::on_arrived() {

@@ -55,6 +55,10 @@ struct DrawingProgramLayerListItemMetaInfo {
     // content edge, screen px) before an AUTO flip-book/anim-fx group fires.
     // 0 = disabled (any overlap triggers). See DisplayData::autoTriggerMinScreenPx.
     float autoTriggerMinScreenPx = 0.0f;
+    // EVENTS.md (FOLDER property): canvas event ids that play the flip-book from
+    // its first frame, and that stop and reset it. 0 = none.
+    uint32_t flipbookPlayEvent = 0;
+    uint32_t flipbookStopEvent = 0;
     bool operator==(const DrawingProgramLayerListItemMetaInfo&) const = default;
 };
 
@@ -182,6 +186,11 @@ class DrawingProgramLayerListItem {
         // ON_TOUCH trigger dispatch (recurses): start any visible ON_TOUCH
         // flip-book group whose content is under the tap collider. Mirrors the
         // particle trigger_touch path.
+        // EVENTS.md — flip-book groups that listen for this event play or stop.
+        void deliver_event(uint32_t eventId);
+        void set_flipbook_events(DrawingProgramLayerManager& layerMan, uint32_t playEvent, uint32_t stopEvent) const;
+        uint32_t get_flipbook_play_event() const;
+        uint32_t get_flipbook_stop_event() const;
         void trigger_touch_flipbook(const CoordSpaceHelper& camCoords, const SCollision::ColliderCollection<WorldScalar>& tapCollider);
 
         void set_metainfo(DrawingProgramLayerManager& layerMan, const DrawingProgramLayerListItemMetaInfo& metaInfo);
@@ -236,10 +245,14 @@ class DrawingProgramLayerListItem {
             // stay dormant until it's zoomed in far enough to be meaningfully
             // visible. File-load gated in load_file (< 0.31.0 has no such field).
             float autoTriggerMinScreenPx = 0.0f;
+            // EVENTS.md — see DrawingProgramLayerListItemMetaInfo. File-load gated
+            // in load_file (< 0.39.0 has no such fields).
+            uint32_t flipbookPlayEvent = 0;
+            uint32_t flipbookStopEvent = 0;
             template <typename Archive> void serialize(Archive& a) {
                 a(alpha, visible, blendMode, parallaxDepth, parallaxAnchorX, parallaxAnchorY, parallaxRefScale,
                   flipbookFps, flipbookPlayStyle, flipbookTriggerMode, flipbookInvert, animFxGroup,
-                  autoTriggerMinScreenPx);
+                  autoTriggerMinScreenPx, flipbookPlayEvent, flipbookStopEvent);
             }
         };
         NetworkingObjects::NetObjOwnerPtr<NameData> nameData;

@@ -8,6 +8,7 @@
 
 class World;
 class SkeletalCanvasComponent;
+class ParticleCanvasComponent;
 namespace GUIStuff { class GUIManager; }
 
 namespace EventsGUI {
@@ -15,7 +16,15 @@ namespace EventsGUI {
 // An editable list of "fire event E after D seconds" rows. `rows` must outlive
 // the frame (a member of the waypoint or component, never a local).
 void fire_rows(GUIStuff::GUIManager& gui, World& world, const char* id, std::string_view title,
-               std::vector<EventFireRow>* rows, const std::function<void()>& onChange);
+               std::vector<EventFireRow>* rows, const std::function<void()>& onChange, bool withDelay = true);
+
+// One event choice ("(none)" or an event). `uiIndex` is the picker's own storage
+// and must outlive the frame; `onPick` gets the chosen event id (0 = none).
+void event_picker(GUIStuff::GUIManager& gui, World& world, const char* id, std::string_view label,
+                  uint32_t* uiIndex, uint32_t current, const std::function<void(uint32_t)>& onPick);
+
+// A particle effect's events: what starts it and what stops it.
+void particle_events(GUIStuff::GUIManager& gui, World& world, ParticleCanvasComponent& fx, const std::function<void()>& onChange);
 
 // A rig's events, one collapsible section per animation: what makes it play (a tap
 // on the rig, or an event), and what it fires when it finishes a play-once run; then

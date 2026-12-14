@@ -7,6 +7,7 @@
 #include "MotionPath.hpp"
 #include "../../Events/EventsGUI.hpp"
 #include "../../CanvasComponents/SkeletalCanvasComponent.hpp"
+#include "../../CanvasComponents/ParticleCanvasComponent.hpp"
 #include "../../GUIStuff/ElementHelpers/RadioButtonHelpers.hpp"
 #include <memory>
 #include "../../World.hpp"
@@ -716,6 +717,18 @@ void DrawingProgramLayerManagerGUI::setup_list_gui() {
                             }
                         });
                     });
+                    // EVENTS.md — events that play the flip-book from its first
+                    // frame, and that stop and reset it (whatever the trigger above).
+                    EventsGUI::event_picker(gui, world, "flipbook play event", "Play when", &flipbookPlayEventUi,
+                        editingLayerLock->get_flipbook_play_event(), [this](uint32_t id) {
+                            auto lk = editingLayer.lock();
+                            if(lk) lk->set_flipbook_events(layerMan, id, lk->get_flipbook_stop_event());
+                        });
+                    EventsGUI::event_picker(gui, world, "flipbook stop event", "Stop when", &flipbookStopEventUi,
+                        editingLayerLock->get_flipbook_stop_event(), [this](uint32_t id) {
+                            auto lk = editingLayer.lock();
+                            if(lk) lk->set_flipbook_events(layerMan, lk->get_flipbook_play_event(), id);
+                        });
                     // Scale-aware "on view" (AUTO only): hold playback until the
                     // group's content is at least this many screen px across, so a
                     // group nested deep in a zoom stays dormant until it's actually
@@ -899,14 +912,27 @@ void DrawingProgramLayerManagerGUI::setup_list_gui() {
             // it is selected on the canvas).
             if(!editingLayerLock->is_folder()) {
                 CanvasComponentContainer::ObjInfo* rigInfo = nullptr;
-                int rigCount = 0;
+                CanvasComponentContainer::ObjInfo* fxInfo = nullptr;
+                int rigCount = 0, fxCount = 0;
                 if(auto& comps = editingLayerLock->get_layer().components) {
                     for(auto it = comps->begin(); it != comps->end(); ++it) {
-                        if(it->obj->get_comp().get_type() != CanvasComponentType::SKELETAL) continue;
-                        ++rigCount;
-                        rigInfo = &(*it);
+                        const auto type = it->obj->get_comp().get_type();
+                        if(type == CanvasComponentType::SKELETAL) { ++rigCount; rigInfo = &(*it); }
+                        else if(type == CanvasComponentType::PARTICLE) { ++fxCount; fxInfo = &(*it); }
                     }
                 }
+                // A layer holding one particle effect: what starts and stops it.
+                if(fxCount == 1) {
+                    collapsing_section("section fx events", "Effect Events", sectionFxOpen, [&] {
+                        DrawingProgram* dp = &layerMan.drawP;
+                        EventsGUI::particle_events(gui, world, static_cast<ParticleCanvasComponent&>(fxInfo->obj->get_comp()), [dp, fxInfo] {
+                            fxInfo->obj->commit_update(*dp);
+                            fxInfo->obj->send_comp_update(*dp, false);
+                        });
+                    });
+                }
+                else if(fxCount > 1)
+                    text_label_light(gui, "This layer holds several effects. Select one on the canvas to set its events.");
                 if(rigCount == 1) {
                     collapsing_section("section rig", "Rig and Events", sectionRigOpen, [&] {
                         auto& sk = static_cast<SkeletalCanvasComponent&>(rigInfo->obj->get_comp());

@@ -876,6 +876,13 @@ json export_component(Ctx& cx, CanvasComponentContainer& cont) {
             j["radius"] = pc.d.radius;
             j["boundsScale"] = pc.d.boundsScale;
             j["playMode"] = pc.d.playMode;      // 0 auto, 1 on touch
+            // EVENTS.md: event ids that start and stop the effect.
+            for (const auto& [key, rows] : {std::pair<const char*, const std::vector<EventFireRow>*>{"startOn", &pc.d.startOn},
+                                            std::pair<const char*, const std::vector<EventFireRow>*>{"stopOn", &pc.d.stopOn}}) {
+                json ids = json::array();
+                for (const auto& r : *rows) if (r.eventId) ids.push_back(r.eventId);
+                if (!ids.empty()) j[key] = ids;
+            }
             break;
         }
         case CanvasComponentType::RECTANGLE:
@@ -1148,7 +1155,9 @@ json export_item(Ctx& cx, DrawingProgramLayerListItem& item, bool animated = fal
                              {"style", static_cast<int>(item.get_flipbook_play_style())},
                              {"trigger", static_cast<int>(item.get_flipbook_trigger_mode())},
                              {"invert", item.get_flipbook_invert()},
-                             {"minPx", item.get_auto_trigger_min_screen_px()}};
+                             {"minPx", item.get_auto_trigger_min_screen_px()},
+                             {"playOn", item.get_flipbook_play_event()},     // EVENTS.md: event ids, 0 = none
+                             {"stopOn", item.get_flipbook_stop_event()}};
     }
     if (item.is_parallax_group()) {
         // The parallax anchor point and reference scale, as a frame like any other.
@@ -1381,6 +1390,11 @@ bool export_world(World& world, const std::filesystem::path& outDir,
                 json out = json::array();
                 for (const auto& r : *rows) if (r.eventId) out.push_back(json::array({r.eventId, r.delay}));
                 if (!out.empty()) n[key] = out;
+            }
+            {   // "go to waypoint": event ids that bring the reader here
+                json ids = json::array();
+                for (const auto& r : w.get_go_here_on()) if (r.eventId) ids.push_back(r.eventId);
+                if (!ids.empty()) n["goOn"] = ids;
             }
             if (auto skin = w.get_skin()) {
                 SkPixmap pm;

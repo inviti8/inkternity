@@ -4,6 +4,7 @@
 #include "../Waypoints/Waypoint.hpp"
 #include "../Waypoints/WaypointGraph.hpp"
 #include "../CanvasComponents/SkeletalCanvasComponent.hpp"
+#include "../CanvasComponents/ParticleCanvasComponent.hpp"
 #include "../GUIStuff/GUIManager.hpp"
 #include "../GUIStuff/Elements/DropDown.hpp"
 #include "../GUIStuff/ElementHelpers/ButtonHelpers.hpp"
@@ -52,7 +53,13 @@ uint32_t index_of(const std::vector<uint32_t>& ids, uint32_t id) {
 Usage usage_of(World& world, uint32_t eventId) {
     Usage u;
     auto count = [&](const std::vector<EventFireRow>& rows) { for (auto& r : rows) if (r.eventId == eventId) ++u.firedBy; };
-    for_each_waypoint(world, [&](Waypoint& w) { count(w.get_on_arrive()); count(w.get_on_leave()); });
+    auto hears = [&](const std::vector<EventFireRow>& rows) { for (auto& r : rows) if (r.eventId == eventId) ++u.heardBy; };
+    for_each_waypoint(world, [&](Waypoint& w) { count(w.get_on_arrive()); count(w.get_on_leave()); hears(w.get_go_here_on()); });
+    for (auto* oi : world.drawProg.layerMan.get_flattened_component_list()) {
+        if (!oi || oi->obj->get_comp().get_type() != CanvasComponentType::PARTICLE) continue;
+        auto& pc = static_cast<ParticleCanvasComponent&>(oi->obj->get_comp());
+        hears(pc.d.startOn); hears(pc.d.stopOn);
+    }
     for_each_rig(world, [&](SkeletalCanvasComponent& sc) {
         count(sc.d.fireOnTap);
         for (auto& ce : sc.d.clipEnds) count(ce.rows);
@@ -62,7 +69,7 @@ Usage usage_of(World& world, uint32_t eventId) {
 }
 
 void fire_rows(GUIManager& gui, World& world, const char* id, std::string_view title,
-               std::vector<EventFireRow>* rows, const std::function<void()>& onChange) {
+               std::vector<EventFireRow>* rows, const std::function<void()>& onChange, bool withDelay) {
     std::vector<std::string> names;
     std::vector<uint32_t> ids;
     event_choices(world, names, ids);
@@ -86,8 +93,9 @@ void fire_rows(GUIManager& gui, World& world, const char* id, std::string_view t
                         .onClick = [rows, i, changed] { if (i < rows->size()) rows->erase(rows->begin() + static_cast<std::ptrdiff_t>(i)); changed(); }
                     });
                 });
-                slider_scalar_field<float>(gui, "delay", "After (s)", &row.delay, 0.0f, CanvasEvents::DELAY_MAX,
-                    { .decimalPrecision = 2, .onEdit = changed });
+                if (withDelay)
+                    slider_scalar_field<float>(gui, "delay", "After (s)", &row.delay, 0.0f, CanvasEvents::DELAY_MAX,
+                        { .decimalPrecision = 2, .onEdit = changed });
             });
         }
         left_to_right_line_layout(gui, [&] {
@@ -106,6 +114,34 @@ void fire_rows(GUIManager& gui, World& world, const char* id, std::string_view t
                 }
             });
         });
+    });
+}
+
+void event_picker(GUIManager& gui, World& world, const char* id, std::string_view label,
+                  uint32_t* uiIndex, uint32_t current, const std::function<void(uint32_t)>& onPick) {
+    std::vector<std::string> names;
+    std::vector<uint32_t> ids;
+    event_choices(world, names, ids);
+    *uiIndex = index_of(ids, current);
+    World* w = &world;
+    gui.new_id(id, [&] {
+        left_to_right_line_layout(gui, [&] {
+            text_label(gui, label);
+            gui.element<DropDown<uint32_t>>("event", uiIndex, names, DropdownOptions{
+                .onClick = [uiIndex, ids, onPick, w, &gui] {
+                    if (*uiIndex < ids.size() && onPick) onPick(ids[*uiIndex]);
+                    w->set_has_unsaved_local_changes(true);
+                    gui.set_to_layout();
+                }
+            });
+        });
+    });
+}
+
+void particle_events(GUIManager& gui, World& world, ParticleCanvasComponent& fx, const std::function<void()>& onChange) {
+    gui.new_id("particle events", [&] {
+        fire_rows(gui, world, "start", "Start the effect when:", &fx.d.startOn, onChange, false);
+        fire_rows(gui, world, "stop", "Stop the effect when:", &fx.d.stopOn, onChange, false);
     });
 }
 
@@ -239,7 +275,12 @@ void events_panel(GUIManager& gui, World& world) {
                     text_button(gui, "delete", (u.firedBy + u.heardBy) ? "Delete (and its rows)" : "Delete", {
                         .onClick = [w, eventId, changed] {
                             auto strip = [eventId](std::vector<EventFireRow>& rows) { std::erase_if(rows, [eventId](const EventFireRow& r) { return r.eventId == eventId; }); };
-                            for_each_waypoint(*w, [&](Waypoint& wp) { strip(wp.mutable_on_arrive()); strip(wp.mutable_on_leave()); });
+                            for_each_waypoint(*w, [&](Waypoint& wp) { strip(wp.mutable_on_arrive()); strip(wp.mutable_on_leave()); strip(wp.mutable_go_here_on()); });
+                            for (auto* oi : w->drawProg.layerMan.get_flattened_component_list()) {
+                                if (!oi || oi->obj->get_comp().get_type() != CanvasComponentType::PARTICLE) continue;
+                                auto& pc = static_cast<ParticleCanvasComponent&>(oi->obj->get_comp());
+                                strip(pc.d.startOn); strip(pc.d.stopOn);
+                            }
                             for_each_rig(*w, [&](SkeletalCanvasComponent& sc) {
                                 strip(sc.d.fireOnTap);
                                 for (auto& ce : sc.d.clipEnds) strip(ce.rows);

@@ -240,8 +240,17 @@ void DrawingProgramLayerListItem::load_file(cereal::PortableBinaryInputArchive& 
     a(*nameData);
 
     displayData = layerMan.drawP.world.netObjMan.make_obj<DisplayData>();
-    if(version >= VersionNumber(0, 31, 0))
-        a(*displayData);  // Current layout: + autoTriggerMinScreenPx (scale-aware on-view)
+    if(version >= VersionNumber(0, 39, 0))
+        a(*displayData);  // Current layout: + flip-book play/stop events (EVENTS.md)
+    else if(version >= VersionNumber(0, 31, 0)) {
+        // INFPNT000032-39 (0.31-0.38): everything up to autoTriggerMinScreenPx,
+        // but no flip-book event ids. Read the thirteen explicitly.
+        a(displayData->alpha, displayData->visible, displayData->blendMode,
+          displayData->parallaxDepth, displayData->parallaxAnchorX, displayData->parallaxAnchorY,
+          displayData->parallaxRefScale,
+          displayData->flipbookFps, displayData->flipbookPlayStyle, displayData->flipbookTriggerMode,
+          displayData->flipbookInvert, displayData->animFxGroup, displayData->autoTriggerMinScreenPx);
+    }
     else if(version >= VersionNumber(0, 29, 0)) {
         // INFPNT000030-31 (0.29-0.30): parallax + flip-book + animFxGroup, but
         // no autoTriggerMinScreenPx. Read the twelve explicitly so the stream
@@ -616,6 +625,33 @@ void DrawingProgramLayerListItem::set_flipbook_invert(DrawingProgramLayerManager
     layerMan.drawP.world.delayedUpdateObjectManager.send_update_to_all<DisplayData>(displayData, false);
 }
 
+void DrawingProgramLayerListItem::set_flipbook_events(DrawingProgramLayerManager& layerMan, uint32_t playEvent, uint32_t stopEvent) const {
+    if(!displayData || (displayData->flipbookPlayEvent == playEvent && displayData->flipbookStopEvent == stopEvent)) return;
+    displayData->flipbookPlayEvent = playEvent;
+    displayData->flipbookStopEvent = stopEvent;
+    layerMan.drawP.world.delayedUpdateObjectManager.send_update_to_all<DisplayData>(displayData, false);
+}
+uint32_t DrawingProgramLayerListItem::get_flipbook_play_event() const { return displayData ? displayData->flipbookPlayEvent : 0; }
+uint32_t DrawingProgramLayerListItem::get_flipbook_stop_event() const { return displayData ? displayData->flipbookStopEvent : 0; }
+
+void DrawingProgramLayerListItem::deliver_event(uint32_t eventId) {
+    if(!folderData || eventId == 0) return;
+    if(is_flipbook_group() && folderData->frame_count() > 1) {
+        if(get_flipbook_stop_event() == eventId) {
+            // Stop and reset: rest on the first frame.
+            folderData->flipbook_begin(get_flipbook_invert());
+            folderData->flipbookRuntime.playing = false;
+            if(MotionPath* mp = get_motion_path()) mp->reset();
+        }
+        else if(get_flipbook_play_event() == eventId) {
+            folderData->flipbook_begin(get_flipbook_invert());
+            if(MotionPath* mp = get_motion_path()) mp->reset();
+        }
+    }
+    for(auto& c : *folderData->folderList)
+        c.obj->deliver_event(eventId);
+}
+
 float DrawingProgramLayerListItem::get_flipbook_fps() const {
     return displayData ? displayData->flipbookFps : 0.0f;
 }
@@ -878,6 +914,7 @@ void DrawingProgramLayerListItem::set_metainfo(DrawingProgramLayerManager& layer
     set_flipbook_invert(layerMan, metaInfo.flipbookInvert);
     set_anim_fx_group(layerMan, metaInfo.animFxGroup);
     set_auto_trigger_min_screen_px(layerMan, metaInfo.autoTriggerMinScreenPx);
+    set_flipbook_events(layerMan, metaInfo.flipbookPlayEvent, metaInfo.flipbookStopEvent);
     set_name(layerMan.drawP.world.delayedUpdateObjectManager, metaInfo.name);
 }
 
@@ -895,7 +932,9 @@ DrawingProgramLayerListItemMetaInfo DrawingProgramLayerListItem::get_metainfo() 
         .flipbookTriggerMode = displayData->flipbookTriggerMode,
         .flipbookInvert = displayData->flipbookInvert,
         .animFxGroup = displayData->animFxGroup,
-        .autoTriggerMinScreenPx = displayData->autoTriggerMinScreenPx
+        .autoTriggerMinScreenPx = displayData->autoTriggerMinScreenPx,
+        .flipbookPlayEvent = displayData->flipbookPlayEvent,
+        .flipbookStopEvent = displayData->flipbookStopEvent
     };
 }
 

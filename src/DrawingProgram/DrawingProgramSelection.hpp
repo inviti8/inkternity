@@ -17,6 +17,7 @@ class DrawingProgramSelection {
         // tool's toolbox (that's what shows when you click a rig). Returns true if
         // it rendered anything (a single skeletal rig was selected).
         bool render_single_skeletal_settings(Toolbar& t);
+        bool render_single_particle_settings();
         void add_from_cam_coord_collider_to_selection(const SCollision::ColliderCollection<float>& cC, DrawingProgramLayerManager::LayerSelector layerSelector, bool frontObjectOnly);
         void remove_from_cam_coord_collider_to_selection(const SCollision::ColliderCollection<float>& cC, DrawingProgramLayerManager::LayerSelector layerSelector, bool frontObjectOnly);
         void erase_component(CanvasComponentContainer::ObjInfo* objToCheck);

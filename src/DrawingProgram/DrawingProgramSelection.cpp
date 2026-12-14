@@ -1,4 +1,5 @@
 #include "../Events/EventsGUI.hpp"
+#include "../CanvasComponents/ParticleCanvasComponent.hpp"
 #include "DrawingProgramSelection.hpp"
 #include "DrawingProgram.hpp"
 #include "../World.hpp"
@@ -61,8 +62,27 @@ void DrawingProgramSelection::selection_gui(Toolbar& t) {
                 text_label(gui, "Stroke Color");
             });
             render_single_skeletal_settings(t);
+            render_single_particle_settings();
         }
     });
+}
+
+bool DrawingProgramSelection::render_single_particle_settings() {
+    // EVENTS.md — a single selected particle effect shows what starts and stops it.
+    if(selectedSet.size() != 1 ||
+       selectedSet[0]->obj->get_comp().get_type() != CanvasComponentType::PARTICLE)
+        return false;
+    auto& gui = drawP.world.main.g.gui;
+    auto* info = selectedSet[0];
+    auto& pc = static_cast<ParticleCanvasComponent&>(info->obj->get_comp());
+    gui.new_id("particle effect settings", [&] {
+        GUIStuff::ElementHelpers::text_label_centered(gui, "Particle Effect");
+        EventsGUI::particle_events(gui, drawP.world, pc, [this, info] {
+            info->obj->commit_update_dont_invalidate_cache(drawP);
+            info->obj->send_comp_update(drawP, false);
+        });
+    });
+    return true;
 }
 
 bool DrawingProgramSelection::render_single_skeletal_settings(Toolbar& t) {

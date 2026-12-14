@@ -258,7 +258,8 @@ function tickRuntime(dt) {
       const visible = r.seen && !gated; r.seen = false;
       if (it.fxg && it.fxg.mp) driveFx(it);
       const became = visible && !r.lastVisible; r.lastVisible = visible;
-      if (c.touch) { RT._fx_play(r.id); c.touch = false; }
+      if (c.evStop) { RT._fx_stop(r.id); c.evStop = false; c.touch = false; }
+      else if (c.touch) { RT._fx_play(r.id); c.touch = false; }
       else if (c.playMode === 0 && became && (!RT._fx_started(r.id) || RT._fx_done(r.id))) RT._fx_play(r.id);
       RT._fx_update(r.id, dt);
       rtStats.particles += RT._fx_particles(r.id);
@@ -373,10 +374,22 @@ function dispatchEvent(id, depth) {
   if (depth > MAX_EVENT_CHAIN) return;
   for (const it of dynItems) {
     const c = it.c;
+    if (c.t === 'fx') {                      // particle effects: stop wins over start
+      if (c.stopOn && c.stopOn.includes(id)) c.evStop = true;
+      else if (c.startOn && c.startOn.includes(id)) c.touch = true;
+      continue;
+    }
     if (c.t !== 'rig' || !c.listen) continue;
     const row = c.listen.find(r => r.e === id);
     if (row) c.evPlay = row;                 // picked up by tickRuntime, also if the rig is still loading
   }
+  for (const fb of flipbooks) {              // flip-books: play from the first frame, or stop and reset
+    if (fb.cfg.stopOn === id) { fb.playing = false; fb.t = 0; fb.pathT = 0; fb.pathRev = false; fb.frame = fb.cfg.invert ? fb.n - 1 : 0; }
+    else if (fb.cfg.playOn === id) { fb.t = 0; fb.playing = true; fb.pathT = 0; fb.pathRev = false; }
+  }
+  // "Go to waypoint": the first waypoint that asks for this event takes the reader.
+  const go = scene.waypoints.findIndex(n => n.goOn && n.goOn.includes(id));
+  if (go >= 0 && go !== current) navigateTo(go);
 }
 function tickEvents(dt) {
   if (!pendingEvents.length) return;
