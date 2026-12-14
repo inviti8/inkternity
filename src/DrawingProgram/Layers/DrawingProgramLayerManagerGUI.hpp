@@ -34,6 +34,13 @@ class DrawingProgramLayerManagerGUI {
         // nested in a folder (or there is none) the layer lands at the top of the
         // root stack, which is still above the drawing.
         NetworkingObjects::NetObjWeakPtr<DrawingProgramLayerListItem> create_layer_above_editing(const std::string& name);
+        // Same, but honours nesting: the new layer is inserted directly above the
+        // edit target INSIDE the target's own folder, so it stacks exactly where
+        // the artist is working. If the target is a flip-book frame the layer goes
+        // above the flip-book group instead (a layer inside it would become a frame).
+        // With no edit target it lands at the top of the root stack. Used by rig
+        // import so each rig gets its own named, sortable layer.
+        NetworkingObjects::NetObjWeakPtr<DrawingProgramLayerListItem> create_layer_above_editing_nested(const std::string& name);
     private:
         std::optional<std::pair<NetworkingObjects::NetObjID, NetworkingObjects::NetObjOrderedListIterator<DrawingProgramLayerListItem>>> try_to_create_in_proper_position(DrawingProgramLayerListItem* newItem);
         std::pair<NetworkingObjects::NetObjID, NetworkingObjects::NetObjOrderedListIterator<DrawingProgramLayerListItem>> create_in_proper_position(DrawingProgramLayerListItem* newItem);

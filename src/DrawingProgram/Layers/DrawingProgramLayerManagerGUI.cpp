@@ -1022,6 +1022,67 @@ NetworkingObjects::NetObjWeakPtr<DrawingProgramLayerListItem> DrawingProgramLaye
     return layerMan.editingLayer;
 }
 
+namespace {
+    struct LayerAncestor {
+        NetworkingObjects::NetObjID id;
+        DrawingProgramLayerListItem* item;
+    };
+    // Fills `chain` with the folders from `folder` down to the direct parent of
+    // the item with `target`; false (chain untouched) if it isn't in this subtree.
+    bool find_layer_ancestors(NetworkingObjects::NetObjID folderId, DrawingProgramLayerListItem& folder,
+                              NetworkingObjects::NetObjID target, std::vector<LayerAncestor>& chain) {
+        chain.push_back({folderId, &folder});
+        for(auto& c : *folder.get_folder().folderList) {
+            if(c.obj.get_net_id() == target)
+                return true;
+            if(c.obj->is_folder() && find_layer_ancestors(c.obj.get_net_id(), *c.obj, target, chain))
+                return true;
+        }
+        chain.pop_back();
+        return false;
+    }
+}
+
+NetworkingObjects::NetObjWeakPtr<DrawingProgramLayerListItem> DrawingProgramLayerManagerGUI::create_layer_above_editing_nested(const std::string& name) {
+    using namespace NetworkingObjects;
+    auto& world = layerMan.drawP.world;
+
+    DrawingProgramLayerListItem* parent = &(*layerMan.layerTreeRoot);
+    NetObjID parentNetId = layerMan.layerTreeRoot.get_net_id();
+    std::optional<NetObjID> above;   // sibling to insert in front of; none = top of parent
+
+    if(auto editing = layerMan.editingLayer.lock()) {
+        std::vector<LayerAncestor> chain;
+        NetObjID target = layerMan.editingLayer.get_net_id();
+        if(find_layer_ancestors(parentNetId, *parent, target, chain)) {
+            // A layer inside a flip-book is one of its frames; step out of it.
+            while(chain.size() > 1 && chain.back().item->is_flipbook_group()) {
+                target = chain.back().id;
+                chain.pop_back();
+            }
+            parent = chain.back().item;
+            parentNetId = chain.back().id;
+            above = target;
+        }
+    }
+
+    auto* newItem = new DrawingProgramLayerListItem(world.netObjMan, name, false);
+    auto& list = parent->get_folder().folderList;
+    NetObjOrderedListIterator<DrawingProgramLayerListItem> pos = list->begin();
+    if(above) {
+        if(auto e = list->get(*above); e != list->end())
+            pos = e;
+    }
+    auto it = list->insert_and_send_create(list, pos, newItem);
+    world.undo.push(std::make_unique<AddLayerWorldUndoAction>(std::make_unique<DrawingProgramLayerListItemUndoData>(it->obj->get_undo_data(world.undo)), it->pos, world.undo.get_undoid_from_netid(parentNetId), world.undo.get_undoid_from_netid(it->obj.get_net_id())));
+    world.main.g.gui.set_to_layout();
+    // As in create_layer_above_editing: refresh first (it resets the edit target),
+    // then point the edit target at the new layer.
+    refresh_gui_data();
+    layerMan.editingLayer = it->obj;
+    return layerMan.editingLayer;
+}
+
 void DrawingProgramLayerManagerGUI::duplicate_layer(const GUIStuff::TreeListingObjIndexList& objIndex) {
     using namespace NetworkingObjects;
     if(objIndex.empty()) return;

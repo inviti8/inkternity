@@ -961,10 +961,6 @@ bool DrawingProgram::try_import_skeletal_rig(const std::filesystem::path& skelet
         fn.compare(fn.size() - suffix.size(), suffix.size(), suffix) != 0)
         return false;
 
-    if (!layerMan.is_a_layer_being_edited()) {
-        Logger::get().log("USERINFO", "Import rig: select a layer to add it to first.");
-        return true;
-    }
     const std::string base = fn.substr(0, fn.size() - suffix.size());
     const auto dir = skeletonPath.parent_path();
     const auto texJsonPath = dir / (base + "_tex.json");
@@ -989,9 +985,13 @@ bool DrawingProgram::try_import_skeletal_rig(const std::filesystem::path& skelet
     comp.d.atlasPngResId  = texPngRes.get_net_id();
     comp.d.pos = dropPos;                        // draw the rig's local origin at the drop point
     container->coords = world.drawData.cam.c;    // world-anchored camera space (snapshot)
+    // Each rig gets its own layer, named after it and inserted directly above the
+    // selected layer, so it shows in the layer stack and can be re-sorted like any
+    // other layer (it used to vanish into whichever layer happened to be selected).
+    layerMan.listGUI.create_layer_above_editing_nested(base);
     auto newObjInfo = layerMan.add_component_to_layer_being_edited(container);
     layerMan.add_undo_place_component(newObjInfo);
-    Logger::get().log("USERINFO", "Imported 2D skeletal rig: " + base);
+    Logger::get().log("USERINFO", "Imported 2D skeletal rig: " + base + " (new layer '" + base + "')");
     return true;
 #else
     (void)skeletonPath; (void)dropPos;
