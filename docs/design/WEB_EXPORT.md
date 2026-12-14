@@ -135,6 +135,11 @@ masked results against the desktop app.
   (frames and path). The box is the group's bounds; the app tests exact outlines. Checked
   only by switching the `aqs_16` butterfly to tap mode in the browser; no saved canvas with a
   tap-triggered flip-book has been exported yet.
+- **Particles on a motion path (M2).** Effects in an Anim-FX group are moved by the group's
+  path offset, with the group's on-screen size gate (port of the Anim-FX branch of
+  `update_flipbook_playback` and of `drive_anim_fx`; the runtime gains `fx_set_offset`).
+  No canvas with such a group was available (zynx: build it, fix bugs if they show up);
+  checked only with a group simulated in the browser.
 
 ## 4. Decisions
 

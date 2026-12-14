@@ -41,6 +41,8 @@ struct Fx {
     LegacyFxLibrary* lib = nullptr;
     std::unique_ptr<LegacyFxRenderer> pm;
     std::string effect;
+    TLFX::Effect* eff = nullptr;      // the playing instance (owned by pm); null when stopped
+    float offX = 0.f, offY = 0.f;     // Anim-FX emitter offset, simulation units
     float accum = 0.f;
     bool started = false;
     int emptyFrames = 0;
@@ -155,7 +157,11 @@ EMSCRIPTEN_KEEPALIVE void fx_play(int id) {
     TLFX::Effect* tmpl = f->lib->GetEffect(f->effect.c_str());
     if (!tmpl) return;
     f->pm->ClearAll();
-    f->pm->AddEffect(new TLFX::Effect(*tmpl, f->pm.get(), true));
+    f->eff = nullptr;
+    f->eff = new TLFX::Effect(*tmpl, f->pm.get(), true);
+    f->eff->SetX(f->offX);
+    f->eff->SetY(f->offY);
+    f->pm->AddEffect(f->eff);
     f->started = true;
     f->emptyFrames = 0;
     f->accum = 0.f;
@@ -164,8 +170,18 @@ EMSCRIPTEN_KEEPALIVE void fx_stop(int id) {
     auto f = fx_at(id);
     if (!f) return;
     f->pm->ClearAll();
+    f->eff = nullptr;
     f->started = false;
     f->emptyFrames = 0;
+}
+// Anim-FX: move the emitter by an offset from its painted position, in simulation
+// units (component-local / localScale) — ParticleCanvasComponent::drive_anim_fx().
+EMSCRIPTEN_KEEPALIVE void fx_set_offset(int id, float x, float y) {
+    auto f = fx_at(id);
+    if (!f) return;
+    f->offX = x; f->offY = y;
+    if (!f->pm->has_effect(f->eff)) f->eff = nullptr;      // finished effects are deleted by the manager
+    if (f->eff) { f->eff->SetX(x); f->eff->SetY(y); }
 }
 // Fixed-step simulation driven by real time, as on desktop (at most 4 steps a frame).
 EMSCRIPTEN_KEEPALIVE void fx_update(int id, float dt) {

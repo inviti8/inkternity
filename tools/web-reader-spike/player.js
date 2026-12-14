@@ -227,7 +227,10 @@ function tickRuntime(dt) {
       if (advancing) RT._rig_update(r.id, dt);
       r.seen = false;
     } else {
-      const visible = r.seen; r.seen = false;
+      const gated = it.fxg && !it.fxg.open && c.playMode === 0;   // Anim-FX group too small on screen
+      if (gated && RT._fx_started(r.id)) RT._fx_stop(r.id);
+      const visible = r.seen && !gated; r.seen = false;
+      if (it.fxg && it.fxg.mp) driveFx(it);
       const became = visible && !r.lastVisible; r.lastVisible = visible;
       if (c.touch) { RT._fx_play(r.id); c.touch = false; }
       else if (c.playMode === 0 && became && (!RT._fx_started(r.id) || RT._fx_done(r.id))) RT._fx_play(r.id);
@@ -236,6 +239,36 @@ function tickRuntime(dt) {
     }
   }
   rtStats.ms = performance.now() - t0;
+}
+// Anim-FX group: every effect in it is moved by the group's motion-path offset
+// (port of update_flipbook_playback's Anim-FX branch and drive_anim_fx).
+function tickFxGroups(dt) {
+  for (const g of fxGroups) {
+    if (g.minPx > 0) {
+      const b = screenBounds(xform({ x: 0, y: 0, s: 1, r: 0 }, g.parallax ? parallaxCam(g.parallax) : cam), g.bb);
+      const vis = !(b[2] < 0 || b[3] < 0 || b[0] > winW || b[1] > winH);
+      const px = vis ? Math.max(b[2] - b[0], b[3] - b[1]) : 0;
+      g.open = px >= (g.open ? g.minPx * 0.8 : g.minPx);
+    } else g.open = true;
+    g.dx = 0; g.dy = 0;
+    if (!g.mp) continue;
+    if (!g.open) { g.pathT = 0; g.pathRev = false; continue; }   // park at the painted position
+    advancePath(g, dt);
+    const smp = pathSample(g.mp, g.pathT), xf = g.mp.xf;
+    const lx = smp.pos[0] - g.mp.points[0], ly = smp.pos[1] - g.mp.points[1];
+    const cs = Math.cos(xf.r), sn = Math.sin(xf.r);
+    g.dx = (cs * lx - sn * ly) * xf.s; g.dy = (sn * lx + cs * ly) * xf.s;   // offset in W
+  }
+}
+function driveFx(it) {
+  const c = it.c, g = it.fxg;
+  const cs = Math.cos(c.xf.r), sn = Math.sin(c.xf.r);
+  const lx = (cs * g.dx + sn * g.dy) / c.xf.s, ly = (-sn * g.dx + cs * g.dy) / c.xf.s;   // W -> component-local
+  const inv = c.localScale ? 1 / c.localScale : 0;
+  RT._fx_set_offset(c.rt.id, lx * inv, ly * inv);
+  // Grow the box (never shrink) so the travelling effect is not culled or cropped.
+  const need = Math.hypot(lx, ly) + c.radius;
+  if (need > it.lb[2] * 1.05) it.lb = [-need, -need, need, need];
 }
 // Draws the runtime's current draw list for one rig or effect.
 function drawDyn(it, X, alpha) {
@@ -325,6 +358,7 @@ function tapAt(px, py) {
 // ---------- scene prep ----------
 const items = [];        // flattened, in draw order (bottom first)
 const flipbooks = [];
+const fxGroups = [];
 let meshBytes = 0, meshTrisLoaded = 0;
 
 function localBounds(c) {
@@ -352,6 +386,12 @@ function prep(node, ctx) {
              mp: node.motionPath && node.motionPath.points.length >= 4 ? node.motionPath : null, pathT: 0, pathRev: false, parallax: ctx.parallax || null };
       flipbooks.push(fb);
     }
+    if (node.animFx) {
+      const mp = node.motionPath && node.motionPath.points.length >= 4 ? node.motionPath : null;
+      ctx.fxg = { mp, pathT: 0, pathRev: false, minPx: node.animFxMinPx || 0, open: true, dx: 0, dy: 0,
+                  bb: [Infinity, Infinity, -Infinity, -Infinity], parallax: ctx.parallax || null, name: node.name };
+      fxGroups.push(ctx.fxg);
+    }
     // index 0 draws on top -> walk the list backwards for bottom-first order
     for (let i = node.children.length - 1; i >= 0; i--)
       prep(node.children[i], fb ? Object.assign({}, ctx, { fb, fbIndex: i }) : ctx);
@@ -364,6 +404,13 @@ function prep(node, ctx) {
     if (!lb) continue;
     const it = { c, lb, layer: node, alpha: ctx.alpha, fb: ctx.fb || null, fbIndex: ctx.fbIndex || 0,
                  parallax: depth !== 0 && ctx.parallax ? { g: ctx.parallax, depth } : null };
+    if (ctx.fxg) {
+      it.fxg = ctx.fxg;
+      for (const [lx, ly] of [[lb[0], lb[1]], [lb[2], lb[1]], [lb[0], lb[3]], [lb[2], lb[3]]]) {
+        const [wx, wy] = toW(c.xf, lx, ly), bb = ctx.fxg.bb;
+        bb[0] = Math.min(bb[0], wx); bb[1] = Math.min(bb[1], wy); bb[2] = Math.max(bb[2], wx); bb[3] = Math.max(bb[3], wy);
+      }
+    }
     if (it.fb) {
       for (const [lx, ly] of [[lb[0], lb[1]], [lb[2], lb[1]], [lb[0], lb[3]], [lb[2], lb[3]]]) {
         const [wx, wy] = toW(c.xf, lx, ly);
@@ -761,7 +808,7 @@ function frame(now) {
   const dt = Math.min(0.1, (now - last) / 1000); last = now;
   frameNo++;
   resize();
-  tickMove(dt); tickFlipbooks(dt); tickRuntime(dt);
+  tickMove(dt); tickFlipbooks(dt); tickFxGroups(dt); tickRuntime(dt);
   stats.draws = stats.tris = stats.tilesDrawn = stats.culled = stats.fallback = stats.waiting = 0;
   curProg = null;
   gl.viewport(0, 0, canvas.width, canvas.height);

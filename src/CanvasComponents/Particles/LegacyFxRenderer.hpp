@@ -20,6 +20,16 @@ public:
     void set_canvas(SkCanvas* c) { _canvas = c; }
     int drawn = 0;   // particles drawn in the last DrawParticles()
 
+    // True while the manager still owns this effect. The manager deletes an
+    // effect when it finishes (Update) or on ClearAll, so a kept pointer must be
+    // checked with this before use.
+    bool has_effect(TLFX::Effect* e) const {
+        if (!e) return false;
+        for (const auto& layer : _effects)
+            if (layer.count(e)) return true;
+        return false;
+    }
+
 protected:
     void DrawSprite(TLFX::AnimImage* sprite, float px, float py, float frame,
                     float x, float y, float rotation, float scaleX, float scaleY,

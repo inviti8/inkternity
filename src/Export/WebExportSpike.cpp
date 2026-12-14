@@ -864,7 +864,10 @@ json export_item(Ctx& cx, DrawingProgramLayerListItem& item, bool animated = fal
                                   {"refScale", static_cast<double>(item.get_parallax_ref_scale()) / cx.ref.invScale}};
     }
     if (item.get_parallax_depth() != 0.0f) j["parallaxDepth"] = item.get_parallax_depth();
-    if (item.is_anim_fx_group()) j["animFx"] = true;
+    if (item.is_anim_fx_group()) {
+        j["animFx"] = true;
+        j["animFxMinPx"] = item.get_auto_trigger_min_screen_px();
+    }
     if (const MotionPath* mp = item.get_motion_path()) {
         json p;
         p["xf"] = xf_to_json(mp->coords, cx.ref);

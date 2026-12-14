@@ -83,6 +83,9 @@ void ParticleCanvasComponent::play_effect() const {
 
 void ParticleCanvasComponent::drive_anim_fx(const WorldVec& worldDelta) {
     if (!rt || !rt->eff || !compContainer) return;
+    // The manager deletes the effect when it finishes or is cleared; drop the
+    // stale handle instead of writing to freed memory.
+    if (!rt->pm || !rt->pm->has_effect(rt->eff)) { rt->eff = nullptr; return; }
     // Shared world delta -> this component's LOCAL delta (dir_to_space = the
     // linear part, no translation) -> sim units (local = sim * localScale).
     const Vector2f localDelta = compContainer->coords.dir_to_space(worldDelta);
