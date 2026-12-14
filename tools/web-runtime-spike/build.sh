@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds the WebAssembly module for the web reader: rig and particle simulation,
 # and vector-stroke tessellation (all of it the app's own code).
-#   output: build/web-runtime-spike/ink-runtime.js + ink-runtime.wasm
+#   output: build/web-runtime-spike/ink-runtime.js + ink-runtime.wasm,
+#           copied to assets/data/web-player/ (committed, so the app build needs no Emscripten)
 # Needs the Emscripten SDK; set EMSDK to its folder (default D:/Tools/emsdk).
 set -euo pipefail
 
@@ -81,4 +82,6 @@ EMXX="${EMCC/emcc/em++}"
   -sEXPORTED_FUNCTIONS=_malloc,_free \
   -sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAPF32,HEAPU32,HEAP32,UTF8ToString,stringToUTF8,lengthBytesUTF8
 
+# The app ships the module with the web player and copies both into every export.
+cp "$OUT/ink-runtime.js" "$OUT/ink-runtime.wasm" "$ROOT/assets/data/web-player/"
 ls -l "$OUT/ink-runtime.js" "$OUT/ink-runtime.wasm"

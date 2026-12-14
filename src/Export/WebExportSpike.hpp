@@ -13,6 +13,11 @@ namespace WebExportSpike {
 bool export_world(World& world, const std::filesystem::path& outDir,
                   const std::function<void(const std::string&)>& log, bool mergeRasters = true,
                   const std::string& forceBakeLayer = {});
+// What the site is called (page title, home-screen name). Default "Inkternity canvas".
+void set_site_title(const std::string& title);
+// Packs a finished export folder into one .zip (for hosts that take an upload).
+bool zip_folder(const std::filesystem::path& folder, const std::filesystem::path& zipFile,
+                const std::function<void(const std::string&)>& log);
 // Test aid: write vector strokes as ready-made triangles (the old way) instead of
 // as points for the player to tessellate. Used to compare the two.
 void set_vectors_as_triangles(bool on);

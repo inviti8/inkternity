@@ -1077,22 +1077,30 @@ std::optional<int> dispatch(int argc, char** argv) {
     }
 
     if (cmd == "--web-export-spike") {
-        if (argc < 4) { early_log("usage: --web-export-spike <in-canvas> <out-dir> [no-merge] [tri-mesh] [bake-layer=<name>]"); return 1; }
+        if (argc < 4) { early_log("usage: --web-export-spike <in-canvas> <out-dir> [zip] [title=<name>] [no-merge] [tri-mesh] [shape-test] [bake-layer=<name>]"); return 1; }
         // Absolute paths: the headless start-up changes the working directory.
         std::error_code aec;
         // Optional: "no-merge" (one tile set per painted piece), and
         // "bake-layer=<name>" (test aid: collapse that layer as if it were masked).
-        bool merge = true;
+        bool merge = true, zip = false;
         std::string bakeLayer;
+        WebExportSpike::set_site_title(std::filesystem::path(argv[2]).stem().string());
         for (int i = 4; i < argc; ++i) {
             const std::string a = argv[i];
             if (a == "no-merge") merge = false;
+            else if (a == "zip") zip = true;
+            else if (a.rfind("title=", 0) == 0) WebExportSpike::set_site_title(a.substr(6));
             else if (a == "tri-mesh") WebExportSpike::set_vectors_as_triangles(true);
             else if (a == "shape-test") WebExportSpike::run_shape_self_test([](const std::string& m) { early_log("[HostOnly] " + m); });
             else if (a.rfind("bake-layer=", 0) == 0) bakeLayer = a.substr(11);
         }
-        return run_web_export_spike(std::filesystem::absolute(std::filesystem::path(argv[2]), aec),
-                                    std::filesystem::absolute(std::filesystem::path(argv[3]), aec), merge, bakeLayer);
+        const std::filesystem::path outAbs = std::filesystem::absolute(std::filesystem::path(argv[3]), aec);
+        const int rc = run_web_export_spike(std::filesystem::absolute(std::filesystem::path(argv[2]), aec), outAbs, merge, bakeLayer);
+        if (rc == 0 && zip) {
+            std::filesystem::path zipFile = outAbs; zipFile += ".zip";
+            if (!WebExportSpike::zip_folder(outAbs, zipFile, [](const std::string& m) { early_log("[HostOnly] " + m); })) return 1;
+        }
+        return rc;
     }
 
     if (cmd == "--repair-waypoints") {

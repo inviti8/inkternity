@@ -3,7 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<title>Inkternity web reader spike</title>
+<title>{{TITLE}}</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="theme-color" content="#000000">
+<meta name="generator" content="Inkternity">
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #222; }
   canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
@@ -55,6 +60,7 @@
   <label>Memory <select id="setMemory"><option value="1">Normal</option><option value="0.5">Low</option></select></label>
   <label><input type="checkbox" id="setAhead"> Load the next view early</label>
   <label><input type="checkbox" id="setStats"> Show statistics</label>
+  <label id="offlineRow" style="display:none"><button id="offlineBtn">Save for offline</button> <span id="offlineState"></span></label>
 </div>
 <script>
   addEventListener('error', e => { document.getElementById('cover')?.remove();

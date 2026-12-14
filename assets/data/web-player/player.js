@@ -1,4 +1,5 @@
-// Inkternity web reader SPIKE. Throwaway: plain WebGL2, no dependencies.
+// Inkternity web reader. Plain WebGL2, no dependencies. Ships in the app at
+// data/web-player/ and is copied into every web export.
 // Draws the folder written by `inkternity --web-export-spike` with free
 // pan/zoom/rotate and waypoint navigation, and reports the numbers we need
 // (frame time, draw calls, GPU texture memory, load queue).
@@ -1029,6 +1030,34 @@ function initSettings() {
   check('setStats', 'stats', () => { hud.style.display = settings.stats ? 'block' : 'none'; });
   pick('setDetail', 'detail', () => {});
   pick('setMemory', 'memory', () => { MAX_TILES = Math.round(BASE_TILES * settings.memory); });
+}
+
+// ---------- offline (sw.js keeps what has been seen; this fetches the rest) ----------
+// Only on https or localhost, and only when the export shipped a service worker.
+if ('serviceWorker' in navigator && BASE === '.' && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+  navigator.serviceWorker.register('sw.js').then(() => {
+    const row = document.getElementById('offlineRow'), btn = document.getElementById('offlineBtn'), state = document.getElementById('offlineState');
+    row.style.display = 'flex';
+    btn.onclick = async () => {
+      btn.disabled = true;
+      try {
+        const list = await (await fetch('files.json')).json();
+        const total = list.reduce((a, f) => a + f.size, 0);
+        let done = 0, next = 0, failed = 0;
+        const worker = async () => {
+          while (next < list.length) {
+            const f = list[next++];
+            try { const r = await fetch(f.path); if (!r.ok) failed++; else await r.arrayBuffer(); } catch { failed++; }
+            done += f.size;
+            state.textContent = Math.round(done / total * 100) + '%';
+          }
+        };
+        await Promise.all([1, 2, 3, 4].map(worker));
+        state.textContent = failed ? failed + ' file(s) failed' : 'Saved (' + Math.round(total / 1048576) + ' MB)';
+      } catch { state.textContent = 'Could not save'; }
+      btn.disabled = false;
+    };
+  }).catch(() => {});
 }
 
 // ---------- audio (AUDIO.md: one rule, applied on every arrival) ----------

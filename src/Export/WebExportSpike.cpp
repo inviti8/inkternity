@@ -41,6 +41,8 @@
 #include <include/encode/SkPngEncoder.h>
 #include <nlohmann/json.hpp>
 #include <earcut.hpp>
+#include <miniz.h>
+#include <chrono>
 #include <array>
 #include <map>
 
@@ -1172,6 +1174,99 @@ json export_item(Ctx& cx, DrawingProgramLayerListItem& item, bool animated = fal
 
 }  // namespace
 
+namespace {
+std::string g_siteTitle = "Inkternity canvas";
+
+std::string read_text(const std::filesystem::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+}
+void replace_all(std::string& s, const std::string& what, const std::string& with) {
+    for (size_t at = 0; (at = s.find(what, at)) != std::string::npos; at += with.size()) s.replace(at, what.size(), with);
+}
+std::string html_escape(std::string s) {
+    replace_all(s, "&", "&amp;"); replace_all(s, "<", "&lt;"); replace_all(s, ">", "&gt;"); replace_all(s, "\"", "&quot;");
+    return s;
+}
+
+// Makes the export folder a complete site: the player (shipped with the app in
+// data/web-player/), a web-app manifest, the offline cache script with this
+// export's build id, the list of every file (files.json), and .nojekyll so
+// GitHub Pages serves the folder as it is.
+bool package_site(const std::filesystem::path& outDir, const std::function<void(const std::string&)>& log) {
+    const std::filesystem::path player = "data/web-player";
+    std::error_code ec;
+    if (!std::filesystem::exists(player / "player.js", ec)) {
+        log("web player not found at data/web-player; the export has no page to open it with");
+        return false;
+    }
+    const std::string build = std::to_string(std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count());
+    for (const char* f : {"player.js", "ink-runtime.js", "ink-runtime.wasm", "icon-192.png", "icon-512.png"})
+        std::filesystem::copy_file(player / f, outDir / f, std::filesystem::copy_options::overwrite_existing, ec);
+    std::string page = read_text(player / "index.html");
+    replace_all(page, "{{TITLE}}", html_escape(g_siteTitle));
+    write_bytes(outDir / "index.html", page.data(), page.size());
+    std::string sw = read_text(player / "sw.js");
+    replace_all(sw, "{{BUILD}}", build);
+    write_bytes(outDir / "sw.js", sw.data(), sw.size());
+    const json manifest{
+        {"name", g_siteTitle}, {"short_name", g_siteTitle}, {"start_url", "."}, {"scope", "."},
+        {"display", "fullscreen"}, {"orientation", "any"}, {"background_color", "#000000"}, {"theme_color", "#000000"},
+        {"icons", json::array({json{{"src", "icon-192.png"}, {"sizes", "192x192"}, {"type", "image/png"}},
+                               json{{"src", "icon-512.png"}, {"sizes", "512x512"}, {"type", "image/png"}}})}};
+    const std::string mtext = manifest.dump(2);
+    write_bytes(outDir / "manifest.webmanifest", mtext.data(), mtext.size());
+    write_bytes(outDir / ".nojekyll", "", 0);
+
+    json files = json::array();
+    uint64_t total = 0, count = 0, biggest = 0;
+    for (auto it = std::filesystem::recursive_directory_iterator(outDir, ec); !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+        if (!it->is_regular_file()) continue;
+        const std::string rel = std::filesystem::relative(it->path(), outDir, ec).generic_string();
+        if (rel == "files.json" || rel == "sw.js" || rel == ".nojekyll") continue;
+        const uint64_t size = it->file_size();
+        files.push_back(json{{"path", rel}, {"size", size}});
+        total += size; ++count; biggest = std::max(biggest, size);
+    }
+    const std::string ftext = json{{"build", build}, {"files", files}}.dump();
+    // The player wants the plain list.
+    const std::string flist = files.dump();
+    write_bytes(outDir / "files.json", flist.data(), flist.size());
+    (void)ftext;
+    log("site: " + std::to_string(count) + " files, " + std::to_string(total / 1048576) + " MB, largest file " +
+        std::to_string(biggest / 1048576) + " MB, build " + build);
+    if (biggest > 100ull * 1048576) log("note: a file is over 100 MB; GitHub will refuse it");
+    if (total > 1000ull * 1048576) log("note: the site is over 1 GB, the size limit of a GitHub Pages site");
+    return true;
+}
+}  // namespace
+
+void set_site_title(const std::string& title) { if (!title.empty()) g_siteTitle = title; }
+
+bool zip_folder(const std::filesystem::path& folder, const std::filesystem::path& zipFile,
+                const std::function<void(const std::string&)>& log) {
+    mz_zip_archive zip{};
+    if (!mz_zip_writer_init_file(&zip, zipFile.string().c_str(), 0)) { log("cannot create " + zipFile.string()); return false; }
+    std::error_code ec;
+    bool ok = true;
+    uint64_t count = 0;
+    for (auto it = std::filesystem::recursive_directory_iterator(folder, ec); ok && !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+        if (!it->is_regular_file()) continue;
+        const std::string rel = std::filesystem::relative(it->path(), folder, ec).generic_string();
+        // Pictures are already compressed; store them, deflate the rest.
+        const bool packed = rel.size() > 4 && (rel.ends_with(".png") || rel.ends_with(".mp3") || rel.ends_with(".jpg"));
+        ok = mz_zip_writer_add_file(&zip, rel.c_str(), it->path().string().c_str(), nullptr, 0,
+                                    packed ? MZ_NO_COMPRESSION : MZ_DEFAULT_LEVEL) != 0;
+        ++count;
+    }
+    ok = mz_zip_writer_finalize_archive(&zip) && ok;
+    mz_zip_writer_end(&zip);
+    if (!ok) { log("writing the zip failed"); return false; }
+    log("zip: " + std::to_string(count) + " files, " + std::to_string(std::filesystem::file_size(zipFile, ec) / 1048576) + " MB at " + zipFile.string());
+    return true;
+}
+
 void set_vectors_as_triangles(bool on) { g_vectorsAsTriangles = on; }
 void run_shape_self_test(const std::function<void(const std::string&)>& log) { shape_self_test(log); }
 
@@ -1179,6 +1274,12 @@ bool export_world(World& world, const std::filesystem::path& outDir,
                   const std::function<void(const std::string&)>& log, bool mergeRasters,
                   const std::string& forceBakeLayer) {
     std::error_code ec;
+    // Exporting again into an earlier export: drop its content folders first, so
+    // files the canvas no longer has are not published. Only done when the folder
+    // is recognisably one of ours.
+    if (std::filesystem::exists(outDir / "scene.json", ec) && std::filesystem::exists(outDir / "player.js", ec))
+        for (const char* sub : {"tiles", "mesh", "img", "skins", "fx"}) std::filesystem::remove_all(outDir / sub, ec);
+    ec.clear();
     for (const char* sub : {"tiles", "mesh", "img", "skins", "fx"})
         std::filesystem::create_directories(outDir / sub, ec);
     if (ec) { log("cannot create output folder: " + ec.message()); return false; }
@@ -1265,8 +1366,10 @@ bool export_world(World& world, const std::filesystem::path& outDir,
         anchors.push_back(json{{"e", an.e}, {"x", an.nx.str()}, {"y", an.ny.str()}});
     scene["anchors"] = std::move(anchors);
 
+    scene["title"] = g_siteTitle;
     const std::string text = scene.dump();
     write_bytes(outDir / "scene.json", text.data(), text.size());
+    package_site(outDir, log);
 
     const auto& s = cx.st;
     auto mb = [](uint64_t b) { return std::to_string(b / 1048576) + "." + std::to_string((b % 1048576) * 10 / 1048576) + " MB"; };

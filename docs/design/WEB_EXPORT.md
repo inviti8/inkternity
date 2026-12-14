@@ -248,6 +248,59 @@ constraints to design around: GitHub rejects files over 100 MB and Pages sites a
 to about 1 GB with a soft monthly bandwidth limit; a Pages site from a free account's
 repository is public, so this path cannot protect content per subscriber.
 
+### 3.9 M6: packaging and publishing (2026-12-14)
+
+Decided with zynx: artists publish from their **own** GitHub account (creating one is an
+accepted requirement); the app talks to GitHub directly, with no `gh` or `git` to install;
+the first path is public-only; a plain folder / zip export ships alongside. Hosting under
+the inviti8 organisation was rejected: it needs an upload service of ours, puts other
+people's content and its takedowns on the organisation, and shares one traffic allowance.
+
+**Packaging (built).** Every export is a complete static site:
+
+- the player (`index.html`, `player.js`, `ink-runtime.js/.wasm`, icons), shipped with the app
+  in `assets/data/web-player/` and copied in; the page title is the canvas name;
+- `manifest.webmanifest` (installable, full screen);
+- `sw.js`, written with the export's build id: caches the page and whatever the reader has
+  seen; a new export gets a new cache. "Save for offline" in the player's settings fetches
+  everything listed in `files.json`;
+- `files.json`: every file with its size (the resource table, without content hashes yet);
+- `.nojekyll`, so GitHub Pages serves the folder untouched;
+- `zip` on the command line packs the folder into `<folder>.zip`.
+
+Exporting again into an earlier export clears its content folders first. The export warns
+when a file passes 100 MB or the site passes 1 GB.
+
+**Publish to GitHub (design, not built).**
+
+1. *Sign in.* OAuth device flow: the app shows a short code and opens
+   `github.com/login/device`; the artist approves; the app receives a token. Needs an OAuth
+   App registered once under inviti8 with device flow enabled. Its client ID is public and
+   ships in the app; there is no secret. Scope `public_repo`.
+2. *Repository.* Created under the artist's account, named from the canvas title; the artist
+   can pick another name or an existing repository that an earlier publish made.
+3. *Upload.* One commit holding the whole site, replacing the previous one.
+4. *Pages.* Switched on through the API (serve the branch root, no workflow); the app polls
+   until the site is live and shows `https://<user>.github.io/<repo>/`.
+5. *Publish again.* Only changed files travel.
+
+Open points:
+
+- **How the files travel.** The REST "git data" route (one request per file) needs no new
+  dependency, but GitHub throttles content-creating requests (documented as roughly 80 a
+  minute and 500 an hour; to be confirmed for blob uploads), and `aqs_16` is about 950
+  files. A real git push (libgit2, one connection, no per-file limit) avoids that at the
+  cost of a new library. Packing tiles into fewer files would also help, and would help
+  hosts that cap file counts. To decide after measuring the REST route.
+- **Remembering the sign-in.** Keep the token only for the session (a code to type on every
+  publish), or store it in the system's credential store.
+- **Scope.** `public_repo` lets the app write to all the artist's public repositories. A
+  GitHub App limited to chosen repositories is tighter but adds an install step.
+- **Updates and readers.** A new publish replaces the site; readers with the old version
+  cached get the new one on their next visit while online.
+- **App UI.** Export for web (folder or zip) and Publish to GitHub, with progress; the
+  export takes about 80 s for `aqs_16` and must not freeze the window.
+
 ## 4. Decisions
 
 1. **Rasters: merge per layer at export.** Bake each layer's raster pieces into one tile pyramid
@@ -375,7 +428,7 @@ replaced by the collapse rule.
 
 - `inkternity --canvas-inventory <canvas> <report.txt>` — what a canvas uses.
 - `inkternity --web-export-spike <canvas> <out-dir>` — `src/Export/WebExportSpike.cpp`.
-- `tools/web-reader-spike/` — `index.html` + `player.js`; copy into the export folder and
+- `assets/data/web-player/` (was `tools/web-reader-spike/`) — `index.html` + `player.js`; copy into the export folder and
   serve it with any static file server.
 - `tools/web-runtime-spike/` — the WebAssembly module (`runtime.cpp`, the Skia stand-in, and
   `build.sh`, which needs the Emscripten SDK). Copy `ink-runtime.js` and `ink-runtime.wasm`
