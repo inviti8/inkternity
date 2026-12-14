@@ -33,6 +33,7 @@
 #include <include/core/SkStream.h>
 #include <include/encode/SkPngEncoder.h>
 #include <nlohmann/json.hpp>
+#include <map>
 
 #include <cmath>
 #include <cstdint>
@@ -212,7 +213,6 @@ json export_merged_run(std::vector<RasterPiece>& run, const std::filesystem::pat
         p.bmp.setImmutable();
         sk_sp<SkImage> img = p.bmp.asImage();
         if (!img) continue;
-        if (auto mip = img->withDefaultMipmaps()) img = mip;
         const SkRect dst = m.mapRect(SkRect::MakeWH(static_cast<float>(p.bmp.width()), static_cast<float>(p.bmp.height())));
         all.join(dst);
         placed.push_back(Placed{std::move(img), m, dst});
@@ -223,28 +223,33 @@ json export_merged_run(std::vector<RasterPiece>& run, const std::filesystem::pat
     const int W = static_cast<int>(std::ceil(all.fRight)) - X0, H = static_cast<int>(std::ceil(all.fBottom)) - Y0;
     j["ox"] = X0; j["oy"] = Y0; j["w"] = W; j["h"] = H;
 
-    const SkSamplingOptions sampling(SkFilterMode::kLinear, SkMipmapMode::kLinear);
+    // Level 0 is drawn from the pieces. Every coarser level is made by halving the
+    // level below it (four tiles into one), so the cost of stacked, overlapping
+    // pieces is paid once and not again at every zoom level.
+    const SkSamplingOptions sampling(SkFilterMode::kLinear);
+    std::map<std::pair<int, int>, SkBitmap> below, here;   // non-empty tiles by (column, row)
     json levels = json::array();
     for (int level = 0;; ++level) {
         const double scale = 1.0 / static_cast<double>(1 << level);
         const double lw = W * scale, lh = H * scale;                 // exact (may be fractional)
         const int iw = static_cast<int>(std::ceil(lw)), ih = static_cast<int>(std::ceil(lh));
         json tiles = json::array();
+        here.clear();
         for (int y0 = 0; y0 < ih; y0 += TILE) {
             for (int x0 = 0; x0 < iw; x0 += TILE) {
                 const int w = std::min(TILE, iw - x0), h = std::min(TILE, ih - y0);
-                // This tile's footprint in merged space.
-                const SkRect foot = SkRect::MakeXYWH(static_cast<float>(X0 + x0 / scale), static_cast<float>(Y0 + y0 / scale),
-                                                     static_cast<float>(w / scale), static_cast<float>(h / scale));
-                bool any = false;
-                for (auto& pl : placed) if (SkRect::Intersects(pl.dst, foot)) { any = true; break; }
-                if (!any) continue;
+                const int tx = x0 / TILE, ty = y0 / TILE;
                 SkBitmap tile;
-                if (!tile.tryAllocPixels(SkImageInfo::Make(w, h, kRGBA_8888_SkColorType, kPremul_SkAlphaType))) continue;
-                tile.eraseARGB(0, 0, 0, 0);
-                {
+                if (level == 0) {
+                    // This tile's footprint in merged space.
+                    const SkRect foot = SkRect::MakeXYWH(static_cast<float>(X0 + x0), static_cast<float>(Y0 + y0),
+                                                         static_cast<float>(w), static_cast<float>(h));
+                    bool any = false;
+                    for (auto& pl : placed) if (SkRect::Intersects(pl.dst, foot)) { any = true; break; }
+                    if (!any) continue;
+                    if (!tile.tryAllocPixels(SkImageInfo::Make(w, h, kRGBA_8888_SkColorType, kPremul_SkAlphaType))) continue;
+                    tile.eraseARGB(0, 0, 0, 0);
                     SkCanvas canvas(tile);
-                    canvas.scale(static_cast<float>(scale), static_cast<float>(scale));
                     canvas.translate(-foot.fLeft, -foot.fTop);
                     for (auto& pl : placed) {
                         if (!SkRect::Intersects(pl.dst, foot)) continue;
@@ -252,6 +257,23 @@ json export_merged_run(std::vector<RasterPiece>& run, const std::filesystem::pat
                         canvas.concat(pl.m);
                         canvas.drawImage(pl.img, 0, 0, sampling);
                         canvas.restore();
+                    }
+                } else {
+                    const SkBitmap* kids[4] = {nullptr, nullptr, nullptr, nullptr};
+                    bool any = false;
+                    for (int i = 0; i < 4; ++i) {
+                        auto it = below.find({tx * 2 + (i & 1), ty * 2 + (i >> 1)});
+                        if (it != below.end()) { kids[i] = &it->second; any = true; }
+                    }
+                    if (!any) continue;
+                    if (!tile.tryAllocPixels(SkImageInfo::Make(w, h, kRGBA_8888_SkColorType, kPremul_SkAlphaType))) continue;
+                    tile.eraseARGB(0, 0, 0, 0);
+                    SkCanvas canvas(tile);
+                    for (int i = 0; i < 4; ++i) {
+                        if (!kids[i]) continue;
+                        const SkRect dst = SkRect::MakeXYWH((i & 1) * (TILE / 2.0f), (i >> 1) * (TILE / 2.0f),
+                                                            kids[i]->width() / 2.0f, kids[i]->height() / 2.0f);
+                        canvas.drawImageRect(kids[i]->asImage(), dst, sampling);
                     }
                 }
                 SkPixmap pm;
@@ -262,16 +284,20 @@ json export_merged_run(std::vector<RasterPiece>& run, const std::filesystem::pat
                 if (!SkPngEncoder::Encode(&ws, pm, opt)) continue;
                 const auto data = ws.detachAsData();
                 const std::string name = prefix + "_L" + std::to_string(level) + "_" +
-                                         std::to_string(x0 / TILE) + "_" + std::to_string(y0 / TILE) + ".png";
+                                         std::to_string(tx) + "_" + std::to_string(ty) + ".png";
                 if (!write_bytes(dir / name, data->data(), data->size())) continue;
                 st.rasterFiles++;
                 st.rasterBytes += data->size();
                 if (level == 0) st.rasterLevel0Bytes += data->size();
                 tiles.push_back(json{{"f", name}, {"x", x0}, {"y", y0}, {"w", w}, {"h", h}});
+                tile.setImmutable();
+                here.emplace(std::make_pair(tx, ty), std::move(tile));
             }
         }
         levels.push_back(json{{"w", lw}, {"h", lh}, {"tiles", std::move(tiles)}});
+        if (level == 0) placed.clear();          // source pieces are no longer needed
         if (std::max(iw, ih) <= TILE) break;
+        below.swap(here);
     }
     j["levels"] = std::move(levels);
     j["t"] = "raster";
