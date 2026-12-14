@@ -33,6 +33,7 @@
 #include "../DrawingProgram/Layers/DrawingProgramLayer.hpp"
 #include "../ResourceManager.hpp"
 #include "../Export/WebExportSpike.hpp"
+#include "../Export/WebPublish.hpp"
 #include <cmath>
 #include <map>
 #include <sstream>
@@ -1074,6 +1075,41 @@ std::optional<int> dispatch(int argc, char** argv) {
     if (cmd == "--canvas-inventory") {
         if (argc < 4) { early_log("usage: --canvas-inventory <in-canvas> <out-report.txt>"); return 1; }
         return run_canvas_inventory(std::filesystem::path(argv[2]), std::filesystem::path(argv[3]));
+    }
+
+    // --web-publish <site-folder> [check] [name=<repo>] [title=<text>]
+    // Publishes a web export folder to GitHub Pages in the signed-in account.
+    // "check" only looks (tools, sign-in, repository) and changes nothing.
+    if (cmd == "--web-publish") {
+        if (argc < 3) { early_log("usage: inkternity --web-publish <site-folder> [check] [name=<repo>] [title=<text>]"); return 1; }
+        std::error_code aec;
+        const std::filesystem::path folder = std::filesystem::absolute(std::filesystem::path(argv[2]), aec);
+        std::string title = folder.filename().string(), name;
+        bool checkOnly = false;
+        for (int i = 3; i < argc; ++i) {
+            const std::string a = argv[i];
+            if (a == "check") checkOnly = true;
+            else if (a.rfind("name=", 0) == 0) name = a.substr(5);
+            else if (a.rfind("title=", 0) == 0) title = a.substr(6);
+        }
+        if (name.empty()) name = WebPublish::repo_name_from_title(title);
+        if (!SDL_Init(SDL_INIT_EVENTS)) { early_log(std::string("SDL_Init failed: ") + SDL_GetError()); return 1; }
+        const auto configPath = resolve_config_path();
+        Logger::get().add_log("INFO", [](const std::string&) {});
+        WebPublish::Callbacks cb;
+        cb.status = [](const std::string& s) { early_log("[publish] " + s); };
+        cb.signInCode = [](const std::string& code, const std::string& url) {
+            early_log("[publish] Enter this code in the browser: " + code + "  (" + url + ")");
+            SDL_OpenURL(url.c_str());
+        };
+        cb.progress = [last = -1](float p) mutable {
+            const int step = static_cast<int>(p * 10);
+            if (step != last) { last = step; early_log("[publish] upload " + std::to_string(step * 10) + "%"); }
+        };
+        const WebPublish::Result r = checkOnly ? WebPublish::check(configPath, name, cb)
+                                               : WebPublish::publish(configPath, folder, name, title, cb);
+        SDL_Quit();
+        return r.ok ? 0 : 1;
     }
 
     if (cmd == "--web-export-spike") {

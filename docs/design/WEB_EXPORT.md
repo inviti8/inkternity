@@ -251,7 +251,7 @@ repository is public, so this path cannot protect content per subscriber.
 ### 3.9 M6: packaging and publishing (2026-12-14)
 
 Decided with zynx: artists publish from their **own** GitHub account (creating one is an
-accepted requirement); the app talks to GitHub directly, with no `gh` or `git` to install;
+accepted requirement); the app drives `gh` and `git`, downloading them when missing (see below);
 the first path is public-only; a plain folder / zip export ships alongside. Hosting under
 the inviti8 organisation was rejected: it needs an upload service of ours, puts other
 people's content and its takedowns on the organisation, and shares one traffic allowance.
@@ -271,35 +271,53 @@ people's content and its takedowns on the organisation, and shares one traffic a
 Exporting again into an earlier export clears its content folders first. The export warns
 when a file passes 100 MB or the site passes 1 GB.
 
-**Publish to GitHub (design, not built).**
+**Publish to GitHub (built, command line only; `src/Export/WebPublish.*`).**
 
-1. *Sign in.* OAuth device flow: the app shows a short code and opens
-   `github.com/login/device`; the artist approves; the app receives a token. Needs an OAuth
-   App registered once under inviti8 with device flow enabled. Its client ID is public and
-   ships in the app; there is no secret. Scope `public_repo`.
-2. *Repository.* Created under the artist's account, named from the canvas title; the artist
-   can pick another name or an existing repository that an earlier publish made.
-3. *Upload.* One commit holding the whole site, replacing the previous one.
-4. *Pages.* Switched on through the API (serve the branch root, no workflow); the app polls
-   until the site is live and shows `https://<user>.github.io/<repo>/`.
-5. *Publish again.* Only changed files travel.
+Revised 2026-12-14: the app does not talk to GitHub's API itself. That needed an OAuth App
+registered by inviti8, and uploading file by file ran into GitHub's request throttle.
+Instead it runs two outside tools, the way C2PA runs the `stellar` CLI:
+
+- `gh` (GitHub's command-line tool) signs in, creates the repository, turns on Pages;
+- `git` uploads: one push, no per-file limit, only changed files travel.
+
+Each is used from the system when installed. Otherwise it is downloaded into
+`<config>/web-publish/tools/`: `gh` from its GitHub release on every platform (14 MB), and
+on Windows the portable MinGit (48 MB download, 113 MB unpacked). macOS and Linux are
+expected to have git; if not, the artist is told the one step to install it.
+
+`inkternity --web-publish <site-folder> [check] [name=<repo>] [title=<text>]`
+
+1. *Tools.* Found or downloaded.
+2. *Sign in.* If `gh` is not signed in, `gh auth login --web` runs; the app shows the
+   one-time code and opens `github.com/login/device`. `gh` keeps the sign-in in the
+   system's credential store, so later publishes do not ask again.
+3. *Repository.* `<account>/<name>`, public, created if missing and marked with the topic
+   `inkternity-site`. An existing repository without that topic is never written to.
+4. *Upload.* The folder becomes the whole content of branch `main` as a single commit with
+   no history, force-pushed, so the repository does not grow with every publish. The git
+   data lives in `<config>/web-publish/repos/`, not in the export folder. The sign-in
+   reaches git through the environment of the one push process; nothing is written to the
+   artist's git settings by this code.
+5. *Pages.* Switched on through `gh api` (serve `main` from the root, no workflow); the app
+   waits up to five minutes for the build and reports `https://<account>.github.io/<name>/`.
+
+`check` only looks (tools, sign-in, repository) and changes nothing.
+
+Checked so far: `check` against real tools; the git steps against a local repository
+(924 files, 59 MB, 7 s to prepare); both downloads unpack to the expected layout on
+Windows. Not yet run: a real publish, the sign-in step, the downloaded-tools path inside
+the app, macOS and Linux.
 
 Open points:
 
-- **How the files travel.** The REST "git data" route (one request per file) needs no new
-  dependency, but GitHub throttles content-creating requests (documented as roughly 80 a
-  minute and 500 an hour; to be confirmed for blob uploads), and `aqs_16` is about 950
-  files. A real git push (libgit2, one connection, no per-file limit) avoids that at the
-  cost of a new library. Packing tiles into fewer files would also help, and would help
-  hosts that cap file counts. To decide after measuring the REST route.
-- **Remembering the sign-in.** Keep the token only for the session (a code to type on every
-  publish), or store it in the system's credential store.
-- **Scope.** `public_repo` lets the app write to all the artist's public repositories. A
-  GitHub App limited to chosen repositories is tighter but adds an install step.
-- **Updates and readers.** A new publish replaces the site; readers with the old version
-  cached get the new one on their next visit while online.
 - **App UI.** Export for web (folder or zip) and Publish to GitHub, with progress; the
   export takes about 80 s for `aqs_16` and must not freeze the window.
+- **Updates and readers.** A new publish replaces the site; readers with the old version
+  cached get the new one on their next visit while online.
+- **Sign out / switch account.** Not offered yet (`gh auth logout` does it).
+- **Size.** GitHub refuses files over 100 MB and asks that Pages sites stay under 1 GB;
+  the export warns about both.
+- **Gallery.** An opt-in list of published sites on an inviti8 page: not started.
 
 ## 4. Decisions
 
