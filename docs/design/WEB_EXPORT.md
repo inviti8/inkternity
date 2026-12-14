@@ -70,6 +70,31 @@ What the player showed (plain WebGL2, no dependencies):
 - At the deepest waypoints the player draws 450–500 tiles and over a million triangles per
   frame, because the 541 raster pieces overlap and each brings its own tiles.
 
+### 3.1 Runtime spike S1 (`aqs_16`: one rig, five particle effects)
+
+Done 2026-12-13. The vendored DragonBones and legacy TimelineFX code, plus the desktop app's
+own two draw adapters (`src/Skeletal/SkiaDragonBones.cpp`,
+`src/CanvasComponents/Particles/LegacyFx*.cpp`), compile unmodified to one single-threaded
+WebAssembly module. The adapters are built against a small stand-in for the Skia types they
+use (`tools/web-runtime-spike/shim/skia_shim.h`), whose canvas records textured triangles
+instead of painting. The player uploads those to WebGL.
+
+- **Result.** The pig rig (27 bones, 3 deforming meshes, 60 fps clips) and the `butterfly1`
+  effects play in the browser player. zynx compared against Inkternity: in line with the
+  desktop, and by impression smoother than desktop reader mode (not measured).
+- **Size.** Module 484 KB (177 KB gzipped) plus a 15 KB loader. The rig's three files and the
+  particle library are copied into the export unchanged (5.4 MB for `aqs_16`).
+- **Cost.** Simulation under 0.01 ms a frame on the desktop test machine for this canvas.
+- **Additive particles.** Particles of one layer are drawn to an off-screen layer and then
+  composited, as the app does, so additive sprites add among themselves and not against the
+  art below.
+- **Vendored fixes needed.** One upstream rapidjson fix in
+  `deps/dragonbones/3rdParty/rapidjson/document.h` (an unused assignment operator that newer
+  clang rejects); TimelineFX needs `<cstdlib>` force-included.
+- **Not covered.** Anim-FX groups that move an effect along a motion path (effects play in
+  place); tap-to-play is wired but the test canvas has no "on touch" element; additive
+  blending is unverified if `butterfly1` does not use it; phones untested.
+
 ## 4. Decisions
 
 1. **Rasters: merge per layer at export.** Bake each layer's raster pieces into one tile pyramid
@@ -112,6 +137,7 @@ What the player showed (plain WebGL2, no dependencies):
    the player vertex and sprite lists, and the player draws them. That keeps web playback
    identical to the desktop by construction and avoids both a JavaScript port of TimelineFX
    and a dependency on the DragonBones JavaScript runtime.
+   **Confirmed by spike S1 (2026-12-13), see §3.1.** This is the route.
 
 ## 5. Element by element
 
@@ -153,11 +179,8 @@ The export has to bake these, or the app has to start storing them:
 
 ## 8. Open questions
 
-- **Runtime spike (rigs + particles).** Does the vendored C++ build to WebAssembly without
-  threads, how big is the module, and does a phone keep frame rate with the test canvas's
-  rigs and five particle effects? Needs the Emscripten SDK locally (a small build; Skia is not
-  involved). Fallbacks if it fails: the DragonBones JavaScript runtime for rigs; baked sprite
-  loops for particles.
+- **Rigs and particles on phones.** S1 answered the desktop question (§3.1). Phone frame rate
+  with the test canvas is still unmeasured.
 - **Collapse resolution.** What resolution a collapsed group is baked at when it spans a wide
   zoom range (finest piece, capped, or banded by scale).
 - **Vector level of detail.** A million triangles per frame is fine on a desktop GPU; phones
@@ -175,8 +198,8 @@ The export has to bake these, or the app has to start storing them:
 Revised 2026-12-13 after zynx's review: rigs and particles moved up; blend modes and masks
 replaced by the collapse rule.
 
-1. **S1 — runtime spike.** Rigs and particles through a WebAssembly build of the vendored
-   runtimes, on the test canvas with zynx's two new rigged characters. Decides decision 9.
+1. **S1 — runtime spike. DONE** (§3.1). Rigs and particles through a WebAssembly build of the
+   vendored runtimes, on the test canvas with the first of zynx's rigged characters.
 2. **M1 — format + rasters + collapse.** Scene format with hierarchical coordinates; per-layer
    merged tile pyramids; collapse of advanced static groups and static masks, with an export
    report; measure size and tile count against the spike numbers.
@@ -195,3 +218,6 @@ replaced by the collapse rule.
 - `inkternity --web-export-spike <canvas> <out-dir>` — `src/Export/WebExportSpike.cpp`.
 - `tools/web-reader-spike/` — `index.html` + `player.js`; copy into the export folder and
   serve it with any static file server.
+- `tools/web-runtime-spike/` — the WebAssembly module (`runtime.cpp`, the Skia stand-in, and
+  `build.sh`, which needs the Emscripten SDK). Copy `ink-runtime.js` and `ink-runtime.wasm`
+  from `build/web-runtime-spike/` into the export folder beside the player.

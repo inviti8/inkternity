@@ -55,6 +55,15 @@ void main() {
 precision mediump float; uniform sampler2D u_tex; uniform float u_alpha; in vec2 v_uv; out vec4 o;
 void main() { o = texture(u_tex, v_uv) * u_alpha; }`);
 
+// Rigs and particles: textured triangles with a per-vertex premultiplied colour.
+const dynProg = program(`#version 300 es
+layout(location=0) in vec2 a_pos; layout(location=1) in vec2 a_uv; layout(location=2) in vec4 a_col;
+out vec2 v_uv; out vec4 v_col;${XF}
+void main() { v_uv = a_uv; v_col = a_col; gl_Position = place(a_pos); }`, `#version 300 es
+precision mediump float; uniform sampler2D u_tex; uniform float u_alpha; in vec2 v_uv; in vec4 v_col; out vec4 o;
+void main() { o = texture(u_tex, v_uv) * v_col * u_alpha; }`);
+const dynVbo = gl.createBuffer(), dynIbo = gl.createBuffer();
+
 const quadVbo = gl.createBuffer();
 gl.bindBuffer(gl.ARRAY_BUFFER, quadVbo);
 gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
@@ -122,6 +131,187 @@ function evict() {
   }
 }
 
+// ---------- rigs + particles (WebAssembly build of the app's own runtimes) ----------
+let RT = null, rtState = 'none';
+const rtTex = new Map();        // runtime image slot -> WebGLTexture (null while decoding)
+const fxLibs = new Map();       // .eff file -> promise of library id
+const dynItems = [];            // every rig / particle item
+const rtStats = { particles: 0, ms: 0 };
+const BMP = { premultiplyAlpha: 'premultiply', colorSpaceConversion: 'none' };
+
+function loadRuntime() {
+  if (rtState !== 'none') return;
+  rtState = 'loading';
+  const s = document.createElement('script');
+  s.src = BASE + '/ink-runtime.js';
+  s.onload = () => InkRuntime({ locateFile: f => BASE + '/' + f })
+    .then(m => { RT = m; rtState = 'ready'; }, () => { rtState = 'failed'; });
+  s.onerror = () => { rtState = 'failed'; };
+  document.head.appendChild(s);
+}
+function texFromBitmap(bmp) {
+  const t = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bmp);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);     // as the app: linear, no mip levels
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gpuBytes += bmp.width * bmp.height * 4;
+  return t;
+}
+function toHeap(buf) {
+  const u8 = new Uint8Array(buf), p = RT._malloc(u8.length || 1);
+  RT.HEAPU8.set(u8, p);
+  return [p, u8.length];
+}
+// Particle shapes live inside the .eff; the runtime hands back their PNG bytes on first use.
+function slotTex(slot) {
+  if (rtTex.has(slot)) return rtTex.get(slot);
+  rtTex.set(slot, null);
+  const len = RT._img_png_len(slot);
+  if (!len) return null;
+  const p = RT._img_png(slot);
+  createImageBitmap(new Blob([RT.HEAPU8.slice(p, p + len)], { type: 'image/png' }), BMP)
+    .then(bmp => { rtTex.set(slot, texFromBitmap(bmp)); bmp.close(); });
+  return null;
+}
+function loadRig(c) {
+  c.rt = { state: 'loading' };
+  Promise.all([
+    fetch(BASE + '/fx/' + c.ske).then(r => r.arrayBuffer()),
+    fetch(BASE + '/fx/' + c.atlas).then(r => r.arrayBuffer()),
+    fetch(BASE + '/fx/' + c.tex).then(r => r.blob()).then(b => createImageBitmap(b, BMP)),
+  ]).then(([ske, atlas, bmp]) => {
+    const [p1, n1] = toHeap(ske), [p2, n2] = toHeap(atlas);
+    const id = RT._rig_create(p1, n1, p2, n2, bmp.width, bmp.height);
+    RT._free(p1); RT._free(p2);
+    if (id < 0) { bmp.close(); c.rt = { state: 'failed' }; return; }
+    rtTex.set(RT._rig_image(id), texFromBitmap(bmp)); bmp.close();
+    const names = [];
+    for (let i = 0, n = RT._rig_anim_count(id); i < n; i++) names.push(RT.UTF8ToString(RT._rig_anim_name(id, i)));
+    let clip = names.indexOf(c.clip);
+    if (clip < 0) clip = names.length ? 0 : -1;          // "" = the rig's first clip
+    c.rt = { state: 'ready', id, names, clip, seen: false };
+    if (c.playMode === 0 && clip >= 0) RT._rig_play(id, clip, 0);     // AUTO: loop. ON_TOUCH: rest until tapped.
+  }).catch(() => { c.rt = { state: 'failed' }; });
+}
+function loadFx(c) {
+  c.rt = { state: 'loading' };
+  if (!fxLibs.has(c.lib))
+    fxLibs.set(c.lib, fetch(BASE + '/fx/' + c.lib).then(r => r.arrayBuffer()).then(buf => {
+      const [p, n] = toHeap(buf), id = RT._fx_lib_load(p, n);
+      RT._free(p);
+      return id;
+    }));
+  fxLibs.get(c.lib).then(lib => {
+    if (lib < 0) { c.rt = { state: 'failed' }; return; }
+    const n = RT.lengthBytesUTF8(c.effect) + 1, p = RT._malloc(n);
+    RT.stringToUTF8(c.effect, p, n);
+    const id = RT._fx_create(lib, p, c.localScale);
+    RT._free(p);
+    c.rt = id < 0 ? { state: 'failed' } : { state: 'ready', id, seen: false, lastVisible: false };
+  }).catch(() => { c.rt = { state: 'failed' }; });
+}
+// Once a frame: advance rigs and particle simulations (same triggers as the desktop app).
+function tickRuntime(dt) {
+  if (!RT) return;
+  const t0 = performance.now();
+  rtStats.particles = 0;
+  for (const it of dynItems) {
+    const c = it.c, r = c.rt;
+    if (!r || r.state !== 'ready') continue;
+    if (c.t === 'rig') {
+      if (c.touch) { if (r.clip >= 0) RT._rig_play(r.id, r.clip, 1); c.touch = false; }
+      const advancing = c.playMode === 0 ? c.playing !== false : RT._rig_is_playing(r.id);
+      if (advancing) RT._rig_update(r.id, dt);
+      r.seen = false;
+    } else {
+      const visible = r.seen; r.seen = false;
+      const became = visible && !r.lastVisible; r.lastVisible = visible;
+      if (c.touch) { RT._fx_play(r.id); c.touch = false; }
+      else if (c.playMode === 0 && became && (!RT._fx_started(r.id) || RT._fx_done(r.id))) RT._fx_play(r.id);
+      RT._fx_update(r.id, dt);
+      rtStats.particles += RT._fx_particles(r.id);
+    }
+  }
+  rtStats.ms = performance.now() - t0;
+}
+// Draws the runtime's current draw list for one rig or effect.
+function drawDyn(it, X, alpha) {
+  const c = it.c, r = c.rt;
+  const n = c.t === 'rig' ? RT._rig_build(r.id) : RT._fx_build(r.id);
+  if (!n) return;
+  const verts = new Float32Array(RT.HEAPF32.buffer, RT._out_verts(), RT._out_vert_floats());
+  const idx = new Uint32Array(RT.HEAPU32.buffer, RT._out_indices(), RT._out_index_count());
+  const bt = new Int32Array(RT.HEAP32.buffer, RT._out_batches(), n * 4);
+  use(dynProg, X);
+  gl.bindBuffer(gl.ARRAY_BUFFER, dynVbo); gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STREAM_DRAW);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, dynIbo); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STREAM_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 32, 0);
+  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 32, 8);
+  gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 32, 16);
+  gl.uniform1f(dynProg.u.u_alpha, alpha);
+  for (let b = 0; b < n; b++) {
+    const t = slotTex(bt[b * 4]);
+    if (!t) { stats.waiting++; continue; }
+    gl.blendFunc(gl.ONE, bt[b * 4 + 1] === 1 ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA);      // additive / normal
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.drawElements(gl.TRIANGLES, bt[b * 4 + 3], gl.UNSIGNED_INT, bt[b * 4 + 2] * 4);
+    stats.draws++; stats.tris += bt[b * 4 + 3] / 3;
+  }
+  gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  gl.disableVertexAttribArray(1); gl.disableVertexAttribArray(2);
+}
+// Particles of one layer are drawn into an off-screen layer first, then that layer is
+// placed over the picture. This is what the app does, and it matters for additive
+// (glow) particles: they add up among themselves, not against the art underneath.
+let fxFbo = null, fxRun = null;
+function beginFxLayer() {
+  if (!fxFbo || fxFbo.w !== canvas.width || fxFbo.h !== canvas.height) {
+    if (fxFbo) { gl.deleteTexture(fxFbo.tex); gl.deleteFramebuffer(fxFbo.fb); }
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, canvas.width, canvas.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const fb = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+    fxFbo = { tex: t, fb, w: canvas.width, h: canvas.height };
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fxFbo.fb);
+  gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+  fxRun.begun = true;
+}
+function drawFxRun(a, b) {
+  fxRun = { begun: false };
+  for (let k = a; k <= b; k++) drawItem(items[k]);
+  if (fxRun.begun) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    use(texProg, { m: [1, 0, 0, 1], t: [0, 0] }); bindQuad();
+    gl.bindTexture(gl.TEXTURE_2D, fxFbo.tex);
+    gl.uniform4f(texProg.u.u_rect, 0, 0, winW, winH);
+    gl.uniform4f(texProg.u.u_uv, 0, 1, 1, 0);
+    gl.uniform1f(texProg.u.u_alpha, items[a].alpha);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    stats.draws++;
+  }
+  fxRun = null;
+}
+// A tap replays "on touch" rigs and effects under the pointer.
+function tapAt(px, py) {
+  for (let i = dynItems.length - 1; i >= 0; i--) {
+    const it = dynItems[i], c = it.c;
+    if (c.playMode !== 1 || !c.rt || c.rt.state !== 'ready') continue;
+    const b = screenBounds(xform(c.xf, it.parallax ? parallaxCam(it.parallax) : cam), it.lb);
+    if (px >= b[0] && px <= b[2] && py >= b[1] && py <= b[3]) { c.touch = true; return true; }
+  }
+  return false;
+}
+
 // ---------- scene prep ----------
 const items = [];        // flattened, in draw order (bottom first)
 const flipbooks = [];
@@ -131,6 +321,9 @@ function localBounds(c) {
   if (c.t === 'raster') return [c.ox, c.oy, c.ox + c.w, c.oy + c.h];
   if (c.t === 'mesh') return c.bb;
   if (c.t === 'image') return [Math.min(c.p1[0], c.p2[0]), Math.min(c.p1[1], c.p2[1]), Math.max(c.p1[0], c.p2[0]), Math.max(c.p1[1], c.p2[1])];
+  // A rig starts with its stored box and switches to its real pose bounds once it has drawn.
+  if (c.t === 'rig') return [c.pos[0] - c.half[0] * c.scale, c.pos[1] - c.half[1] * c.scale, c.pos[0] + c.half[0] * c.scale, c.pos[1] + c.half[1] * c.scale];
+  if (c.t === 'fx') return [-c.radius, -c.radius, c.radius, c.radius];
   return null;
 }
 function toW(xf, lx, ly) {
@@ -158,7 +351,7 @@ function prep(node, ctx) {
     if (c.t === 'skipped') continue;
     const lb = localBounds(c);
     if (!lb) continue;
-    const it = { c, lb, alpha: ctx.alpha, fb: ctx.fb || null, fbIndex: ctx.fbIndex || 0,
+    const it = { c, lb, layer: node, alpha: ctx.alpha, fb: ctx.fb || null, fbIndex: ctx.fbIndex || 0,
                  parallax: depth !== 0 && ctx.parallax ? { g: ctx.parallax, depth } : null };
     if (it.fb) {
       for (const [lx, ly] of [[lb[0], lb[1]], [lb[2], lb[1]], [lb[0], lb[3]], [lb[2], lb[3]]]) {
@@ -172,6 +365,7 @@ function prep(node, ctx) {
       const top = c.levels[c.levels.length - 1];
       for (const t of top.tiles) requestTex('tiles/' + t.f, true);
     }
+    if (c.t === 'rig' || c.t === 'fx') { dynItems.push(it); loadRuntime(); }
     items.push(it);
   }
 }
@@ -288,6 +482,26 @@ function drawItem(it) {
       gl.uniform4f(meshProg.u.u_color, b.rgba[0] * a, b.rgba[1] * a, b.rgba[2] * a, a);
       gl.drawArrays(gl.TRIANGLES, b.first, b.count);
       stats.draws++; stats.tris += b.count / 3;
+    }
+  } else if (c.t === 'rig' || c.t === 'fx') {
+    if (!RT) { if (rtState === 'loading' && !requestOnly) stats.waiting++; return; }
+    if (!c.rt) (c.t === 'rig' ? loadRig : loadFx)(c);
+    if (c.rt.state !== 'ready') { if (c.rt.state === 'loading' && !requestOnly) stats.waiting++; return; }
+    if (requestOnly) return;
+    c.rt.seen = true;                                  // on screen: what the play triggers read
+    if (c.t === 'rig') {
+      // The rig draws at translate(pos) * scale(scale) inside its element's space.
+      const X2 = { m: [X.m[0] * c.scale, X.m[1] * c.scale, X.m[2] * c.scale, X.m[3] * c.scale],
+                   t: [X.m[0] * c.pos[0] + X.m[2] * c.pos[1] + X.t[0], X.m[1] * c.pos[0] + X.m[3] * c.pos[1] + X.t[1]] };
+      drawDyn(it, X2, it.alpha);
+      const bp = RT._rig_bounds(c.rt.id);
+      if (bp) {
+        const b = new Float32Array(RT.HEAPF32.buffer, bp, 4);
+        it.lb = [c.pos[0] + b[0] * c.scale, c.pos[1] + b[1] * c.scale, c.pos[0] + b[2] * c.scale, c.pos[1] + b[3] * c.scale];
+      }
+    } else {
+      if (fxRun && !fxRun.begun && RT._fx_started(c.rt.id)) beginFxLayer();
+      if (!fxRun || fxRun.begun) drawDyn(it, X, fxRun ? 1 : it.alpha);
     }
   } else if (c.t === 'image') {
     const e = requestTex('img/' + c.f, true);
@@ -415,8 +629,12 @@ function zoomAbout(px, py, factor, dRot = 0) {
   cam.x = wx - (cs * px - sn * py) * cam.s; cam.y = wy - (sn * px + cs * py) * cam.s;
 }
 canvas.addEventListener('wheel', e => { e.preventDefault(); if (move) return; guided = false; zoomAbout(e.clientX, e.clientY, Math.exp(e.deltaY * 0.0015)); }, { passive: false });
-canvas.addEventListener('pointerdown', e => { canvas.setPointerCapture(e.pointerId); pointers.set(e.pointerId, [e.clientX, e.clientY]); gesture = null; });
-canvas.addEventListener('pointerup', e => { pointers.delete(e.pointerId); gesture = null; });
+let tapStart = null;
+canvas.addEventListener('pointerdown', e => { canvas.setPointerCapture(e.pointerId); pointers.set(e.pointerId, [e.clientX, e.clientY]); gesture = null;
+  tapStart = pointers.size === 1 ? { x: e.clientX, y: e.clientY, t: performance.now() } : null; });
+canvas.addEventListener('pointerup', e => { pointers.delete(e.pointerId); gesture = null;
+  if (tapStart && performance.now() - tapStart.t < 400 && Math.hypot(e.clientX - tapStart.x, e.clientY - tapStart.y) < 6) tapAt(e.clientX, e.clientY);
+  tapStart = null; });
 canvas.addEventListener('pointercancel', e => { pointers.delete(e.pointerId); gesture = null; });
 canvas.addEventListener('pointermove', e => {
   if (!pointers.has(e.pointerId) || move) return;
@@ -456,7 +674,7 @@ function frame(now) {
   const dt = Math.min(0.1, (now - last) / 1000); last = now;
   frameNo++;
   resize();
-  tickMove(dt); tickFlipbooks(dt);
+  tickMove(dt); tickFlipbooks(dt); tickRuntime(dt);
   stats.draws = stats.tris = stats.tilesDrawn = stats.culled = stats.fallback = stats.waiting = 0;
   curProg = null;
   gl.viewport(0, 0, canvas.width, canvas.height);
@@ -465,7 +683,12 @@ function frame(now) {
   gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);     // premultiplied
   gl.activeTexture(gl.TEXTURE0);
   const t0 = performance.now();
-  for (const it of items) drawItem(it);
+  for (let i = 0; i < items.length; i++) {
+    if (items[i].c.t !== 'fx') { drawItem(items[i]); continue; }
+    let j = i;
+    while (j + 1 < items.length && items[j + 1].c.t === 'fx' && items[j + 1].layer === items[i].layer) j++;
+    drawFxRun(i, j); i = j;
+  }
   const cpu = performance.now() - t0;
   if (frameNo % 8 === 0 && scene.waypoints.length && readyCount < MAX_TILES * 0.7) {
     // Look ahead: prefetch what the next stop will show (and the stops an
@@ -500,6 +723,9 @@ function frame(now) {
       `draws ${stats.draws}  tiles ${stats.tilesDrawn}  tris ${Math.round(stats.tris).toLocaleString()}  culled ${stats.culled}/${items.length}\n` +
       `textures ${ready} (${(gpuBytes / 1048576).toFixed(0)} MB)  queue ${queue.length}+${loading}  stand-ins ${stats.fallback}  waiting ${stats.waiting}\n` +
       `meshes ${(meshBytes / 1048576).toFixed(1)} MB (${Math.round(meshTrisLoaded).toLocaleString()} tris)\n` +
+      `runtime ${rtState}  rigs ${dynItems.filter(i => i.c.t === 'rig' && i.c.rt && i.c.rt.state === 'ready').length}` +
+      `  effects ${dynItems.filter(i => i.c.t === 'fx' && i.c.rt && i.c.rt.state === 'ready').length}` +
+      `  particles ${rtStats.particles}  sim ${rtStats.ms.toFixed(2)} ms\n` +
       `waypoint ${current}/${scene.waypoints.length - 1}  log2 zoom ${(-Math.log2(cam.s)).toFixed(2)}  ${winW}x${winH}@${dpr}`;
     hud.textContent = hudText; acc = 0; accN = 0; worst = 0;
   }

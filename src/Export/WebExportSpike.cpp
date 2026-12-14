@@ -16,6 +16,8 @@
 #include "../CanvasComponents/VectorGroupCanvasComponent.hpp"
 #include "../CanvasComponents/MyPaintLayerCanvasComponent.hpp"
 #include "../CanvasComponents/ImageCanvasComponent.hpp"
+#include "../CanvasComponents/SkeletalCanvasComponent.hpp"
+#include "../CanvasComponents/ParticleCanvasComponent.hpp"
 #include "../Waypoints/WaypointGraph.hpp"
 #include "../Waypoints/Waypoint.hpp"
 #include "../Waypoints/Edge.hpp"
@@ -56,6 +58,7 @@ struct Stats {
     uint64_t rasterFiles = 0, rasterBytes = 0, rasterLevel0Bytes = 0, rasterPixelsL0 = 0;
     uint64_t meshFiles = 0, meshBytes = 0, meshTris = 0, sourcePoints = 0;
     uint64_t imageBytes = 0, skinBytes = 0;
+    uint64_t rigs = 0, effects = 0, runtimeBytes = 0;
     uint64_t skipped = 0;
 };
 
@@ -200,7 +203,25 @@ struct Ctx {
     Stats st;
     int nextId = 0;
     std::unordered_map<NetworkingObjects::NetObjID, std::string> imageFiles;
+    std::unordered_map<NetworkingObjects::NetObjID, std::string> runtimeFiles;
 };
+
+// Copies an embedded resource (rig JSON, rig atlas, particle library) to
+// <out>/fx/ unchanged and returns its file name; "" if the resource is missing.
+// Each resource is written once however many elements use it.
+std::string export_runtime_resource(Ctx& cx, const NetworkingObjects::NetObjID& id, const char* ext) {
+    auto it = cx.runtimeFiles.find(id);
+    if (it != cx.runtimeFiles.end()) return it->second;
+    auto resMap = cx.world.rMan.copy_resource_set_to_map({id});
+    auto rit = resMap.find(id);
+    if (rit == resMap.end() || !rit->second.data) return {};
+    const std::string& bytes = *rit->second.data;
+    const std::string name = "res" + std::to_string(cx.runtimeFiles.size()) + ext;
+    write_bytes(cx.outDir / "fx" / name, bytes.data(), bytes.size());
+    cx.st.runtimeBytes += bytes.size();
+    cx.runtimeFiles.emplace(id, name);
+    return name;
+}
 
 json export_component(Ctx& cx, CanvasComponentContainer& cont) {
     auto& comp = cont.get_comp();
@@ -283,10 +304,46 @@ json export_component(Ctx& cx, CanvasComponentContainer& cont) {
             j["c2"] = {im.d.cropP2.x(), im.d.cropP2.y()};
             break;
         }
+        case CanvasComponentType::SKELETAL: {
+            // DragonBones rig: ship its three files as they are; the web runtime
+            // plays them with the same code the desktop app uses.
+            auto& sk = static_cast<SkeletalCanvasComponent&>(comp);
+            const std::string ske = export_runtime_resource(cx, sk.d.skeletonResId, ".json");
+            const std::string atlas = export_runtime_resource(cx, sk.d.atlasJsonResId, ".json");
+            const std::string tex = export_runtime_resource(cx, sk.d.atlasPngResId, ".png");
+            if (ske.empty() || atlas.empty() || tex.empty()) { cx.st.skipped++; return json{}; }
+            cx.st.rigs++;
+            j["t"] = "rig";
+            j["ske"] = ske;
+            j["atlas"] = atlas;
+            j["tex"] = tex;
+            j["pos"] = {sk.d.pos.x(), sk.d.pos.y()};
+            j["scale"] = sk.d.scale;
+            j["half"] = {sk.d.halfExtent.x(), sk.d.halfExtent.y()};
+            j["clip"] = sk.d.clip;              // "" = the rig's first clip
+            j["playMode"] = sk.d.playMode;      // 0 auto (loop), 1 on touch
+            j["playing"] = sk.d.playing;
+            break;
+        }
+        case CanvasComponentType::PARTICLE: {
+            // Legacy TimelineFX effect: ship the .eff library once, name the effect.
+            auto& pc = static_cast<ParticleCanvasComponent&>(comp);
+            const std::string lib = export_runtime_resource(cx, pc.d.libraryResourceId, ".eff");
+            if (lib.empty()) { cx.st.skipped++; return json{}; }
+            cx.st.effects++;
+            j["t"] = "fx";
+            j["lib"] = lib;
+            j["effect"] = pc.d.effectName;
+            j["localScale"] = pc.d.localScale;
+            j["radius"] = pc.d.radius;
+            j["boundsScale"] = pc.d.boundsScale;
+            j["playMode"] = pc.d.playMode;      // 0 auto, 1 on touch
+            break;
+        }
         case CanvasComponentType::WAYPOINT:
             return json{};   // editor chrome
         default:
-            // rect/ellipse/text/particle/armature/skeletal: not in the spike yet.
+            // rect/ellipse/text/armature: not in the spike yet.
             cx.st.skipped++;
             j["t"] = "skipped";
             j["kind"] = static_cast<int>(type);
@@ -359,7 +416,7 @@ json export_item(Ctx& cx, DrawingProgramLayerListItem& item) {
 bool export_world(World& world, const std::filesystem::path& outDir,
                   const std::function<void(const std::string&)>& log) {
     std::error_code ec;
-    for (const char* sub : {"tiles", "mesh", "img", "skins"})
+    for (const char* sub : {"tiles", "mesh", "img", "skins", "fx"})
         std::filesystem::create_directories(outDir / sub, ec);
     if (ec) { log("cannot create output folder: " + ec.message()); return false; }
 
@@ -456,6 +513,8 @@ bool export_world(World& world, const std::filesystem::path& outDir,
         mb(s.sourcePoints * 12) + " as raw points)");
     log("images: " + mb(s.imageBytes) + ", skins: " + mb(s.skinBytes) +
         ", skipped elements: " + std::to_string(s.skipped));
+    log("rigs: " + std::to_string(s.rigs) + ", particle effects: " + std::to_string(s.effects) +
+        ", their files: " + mb(s.runtimeBytes));
     return true;
 }
 
