@@ -49,6 +49,36 @@ struct SkSamplingOptions { SkSamplingOptions() = default; explicit SkSamplingOpt
 // ---------------------------------------------------------------- geometry
 struct SkPoint { float fX = 0.f, fY = 0.f; };
 
+// Only what the app's shared headers mention (Helpers/*.hpp); none of it is drawn with.
+struct SkIRect {
+    int fLeft = 0, fTop = 0, fRight = 0, fBottom = 0;
+    static SkIRect MakeLTRB(int l, int t, int r, int b) { return {l, t, r, b}; }
+};
+struct SkColor4f {
+    float fR = 0.f, fG = 0.f, fB = 0.f, fA = 0.f;
+    float operator[](int i) const { return (&fR)[i]; }
+    float& operator[](int i) { return (&fR)[i]; }
+};
+class SkString {
+public:
+    SkString() = default;
+    size_t size() const { return s_.size(); }
+    const char* data() const { return s_.data(); }
+    char* data() { return s_.data(); }
+    const char* c_str() const { return s_.c_str(); }
+    void resize(size_t n) { s_.resize(n); }
+private:
+    std::string s_;
+};
+struct SkPoint;
+template <typename T> struct SkSpan { T* ptr = nullptr; size_t n = 0; };
+class SkPath {};
+class SkPathBuilder {
+public:
+    SkPathBuilder& addPolygon(SkSpan<const SkPoint>, bool) { return *this; }
+    SkPathBuilder& addCircle(float, float, float) { return *this; }
+};
+
 struct SkRect {
     float fLeft = 0.f, fTop = 0.f, fRight = 0.f, fBottom = 0.f;
     static SkRect MakeLTRB(float l, float t, float r, float b) { return {l, t, r, b}; }

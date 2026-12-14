@@ -1077,7 +1077,7 @@ std::optional<int> dispatch(int argc, char** argv) {
     }
 
     if (cmd == "--web-export-spike") {
-        if (argc < 4) { early_log("usage: --web-export-spike <in-canvas> <out-dir> [no-merge]"); return 1; }
+        if (argc < 4) { early_log("usage: --web-export-spike <in-canvas> <out-dir> [no-merge] [tri-mesh] [bake-layer=<name>]"); return 1; }
         // Absolute paths: the headless start-up changes the working directory.
         std::error_code aec;
         // Optional: "no-merge" (one tile set per painted piece), and
@@ -1087,6 +1087,7 @@ std::optional<int> dispatch(int argc, char** argv) {
         for (int i = 4; i < argc; ++i) {
             const std::string a = argv[i];
             if (a == "no-merge") merge = false;
+            else if (a == "tri-mesh") WebExportSpike::set_vectors_as_triangles(true);
             else if (a.rfind("bake-layer=", 0) == 0) bakeLayer = a.substr(11);
         }
         return run_web_export_spike(std::filesystem::absolute(std::filesystem::path(argv[2]), aec),

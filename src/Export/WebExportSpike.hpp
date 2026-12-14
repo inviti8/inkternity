@@ -13,4 +13,7 @@ namespace WebExportSpike {
 bool export_world(World& world, const std::filesystem::path& outDir,
                   const std::function<void(const std::string&)>& log, bool mergeRasters = true,
                   const std::string& forceBakeLayer = {});
+// Test aid: write vector strokes as ready-made triangles (the old way) instead of
+// as points for the player to tessellate. Used to compare the two.
+void set_vectors_as_triangles(bool on);
 }

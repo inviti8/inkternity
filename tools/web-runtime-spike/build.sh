@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds the WebAssembly simulation module (rigs + particles) for the web reader.
+# Builds the WebAssembly module for the web reader: rig and particle simulation,
+# and vector-stroke tessellation (all of it the app's own code).
 #   output: build/web-runtime-spike/ink-runtime.js + ink-runtime.wasm
 # Needs the Emscripten SDK; set EMSDK to its folder (default D:/Tools/emsdk).
 set -euo pipefail
@@ -41,17 +42,26 @@ SRCS+=("$ROOT/deps/timelinefx_legacy/pugixml/pugixml.cpp"
        "$ROOT/src/CanvasComponents/Particles/LegacyFxRenderer.cpp"
        "$HERE/runtime.cpp")
 
+# The app's shared geometry code is built as the app builds it (C++23, its own
+# header folders); the vendored libraries above need C++17.
+APPFLAGS=(-O2 -std=c++23 -DIS_CLIENT -Wno-deprecated
+  -I"$HERE/shim" -I"$ROOT/include" -I"$ROOT/deps/SDL/include" -I"$ROOT/src" -I"$ROOT/src/CanvasComponents")
+APPSRCS=("$ROOT/src/CanvasComponents/BrushStrokeTessellation.cpp" "$HERE/tess.cpp")
+
 compile_one() {
   local src="$1" obj
   obj="$OBJ/$(echo "${src#$ROOT/}" | tr '/\\' '__').o"
   if [ ! -f "$obj" ] || [ "$src" -nt "$obj" ] || [ "$HERE/shim/skia_shim.h" -nt "$obj" ]; then
     echo "  cc ${src#$ROOT/}"
-    "$EMCC" "${CXXFLAGS[@]}" -c "$src" -o "$obj"
+    case " ${APPSRCS[*]} " in
+      *" $src "*) "$EMCC" "${APPFLAGS[@]}" -c "$src" -o "$obj" ;;
+      *)          "$EMCC" "${CXXFLAGS[@]}" -c "$src" -o "$obj" ;;
+    esac
   fi
 }
 
 running=0
-for s in "${SRCS[@]}"; do
+for s in "${SRCS[@]}" "${APPSRCS[@]}"; do
   compile_one "$s" &
   running=$((running + 1))
   if [ "$running" -ge "$JOBS" ]; then wait -n; running=$((running - 1)); fi

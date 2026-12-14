@@ -149,7 +149,8 @@ function loadRuntime() {
   const s = document.createElement('script');
   s.src = BASE + '/ink-runtime.js';
   s.onload = () => InkRuntime({ locateFile: f => BASE + '/' + f })
-    .then(m => { RT = m; rtState = 'ready'; }, () => { rtState = 'failed'; });
+    .then(m => { RT = m; rtState = 'ready'; for (const [c, buf] of tessWaiting.splice(0)) tessellate(c, buf); },
+          () => { rtState = 'failed'; });
   s.onerror = () => { rtState = 'failed'; };
   document.head.appendChild(s);
 }
@@ -612,8 +613,41 @@ function drawRasterLevel(it, X, L, sb) {
   for (const [e, lb] of vis)
     if (e) drawTile(e, [lb[0], lb[1], lb[2] - lb[0], lb[3] - lb[1]], [0, 0, 1, 1], it.alpha);
 }
+// Vector strokes arrive as points; the triangles are built here by the app's own
+// tessellation code in the runtime module, so they match the desktop exactly.
+const tessStats = { ms: 0, strokes: 0, bytes: 0 };
+function tessellate(c, buf) {
+  const t0 = performance.now();
+  const n = new Uint32Array(buf, 0, 1)[0];
+  const metaBytes = n * 24, ptsBytes = buf.byteLength - 4 - metaBytes;
+  const pMeta = RT._malloc(metaBytes), pPts = RT._malloc(Math.max(4, ptsBytes));
+  RT.HEAPU8.set(new Uint8Array(buf, 4, metaBytes), pMeta);
+  RT.HEAPU8.set(new Uint8Array(buf, 4 + metaBytes, ptsBytes), pPts);
+  const floats = RT._tess_strokes(pPts, pMeta, n);
+  RT._free(pMeta); RT._free(pPts);
+  // Views are taken after the call: the module's memory may have grown.
+  const verts = new Float32Array(RT.HEAPF32.buffer, RT._tess_verts(), floats);
+  const counts = new Uint32Array(RT.HEAPU32.buffer, RT._tess_counts(), n);
+  const start = new Uint32Array(n + 1);
+  for (let i = 0; i < n; i++) start[i + 1] = start[i] + counts[i];
+  for (const b of c.batches) { b.first = start[b.s0]; b.count = start[b.s0 + b.sn] - b.first; }
+  const vbo = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+  gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
+  c.mesh = { state: 'ready', vbo };
+  meshBytes += floats * 4; meshTrisLoaded += floats / 6;
+  tessStats.ms += performance.now() - t0; tessStats.strokes += n; tessStats.bytes += buf.byteLength;
+}
+const tessWaiting = [];      // point files that arrived before the runtime module
 function loadMesh(c) {
   c.mesh = { state: 'loading' };
+  if (c.points) {
+    loadRuntime();
+    fetch(BASE + '/mesh/' + c.f).then(r => r.arrayBuffer()).then(buf => {
+      if (RT) tessellate(c, buf); else tessWaiting.push([c, buf]);
+    }).catch(() => { c.mesh = { state: 'failed' }; });
+    return;
+  }
   fetch(BASE + '/mesh/' + c.f).then(r => r.arrayBuffer()).then(buf => {
     const vbo = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
@@ -1040,7 +1074,8 @@ function frame(now) {
       `fps ${(accN / acc).toFixed(0)}  worst ${(worst * 1000).toFixed(0)} ms  cpu-submit ${cpu.toFixed(1)} ms\n` +
       `draws ${stats.draws}  tiles ${stats.tilesDrawn}  tris ${Math.round(stats.tris).toLocaleString()}  culled ${stats.culled}/${items.length}  groups ${stats.groups}\n` +
       `textures ${ready} (${(gpuBytes / 1048576).toFixed(0)} MB)  queue ${queue.length}+${loading}  stand-ins ${stats.fallback}  waiting ${stats.waiting}\n` +
-      `meshes ${(meshBytes / 1048576).toFixed(1)} MB (${Math.round(meshTrisLoaded).toLocaleString()} tris)\n` +
+      `meshes ${(meshBytes / 1048576).toFixed(1)} MB (${Math.round(meshTrisLoaded).toLocaleString()} tris)` +
+      (tessStats.strokes ? `  built from ${(tessStats.bytes / 1048576).toFixed(2)} MB of points in ${tessStats.ms.toFixed(0)} ms` : '') + `\n` +
       `runtime ${rtState}  rigs ${dynItems.filter(i => i.c.t === 'rig' && i.c.rt && i.c.rt.state === 'ready').length}` +
       `  effects ${dynItems.filter(i => i.c.t === 'fx' && i.c.rt && i.c.rt.state === 'ready').length}` +
       `  particles ${rtStats.particles}  sim ${rtStats.ms.toFixed(2)} ms\n` +

@@ -40,6 +40,7 @@
 #include <map>
 
 #include <cmath>
+#include <cstring>
 #include <cstdint>
 #include <fstream>
 #include <unordered_map>
@@ -416,6 +417,55 @@ void tessellate(const std::vector<BrushStrokeCanvasComponentPoint>& pts, bool ro
     }, pts, roundCaps, smoothed, 0, nullptr);
 }
 
+// Vector strokes as points (M3): the player builds the triangles with the app's
+// own tessellation code, compiled to WebAssembly (tools/web-runtime-spike/tess.cpp).
+// File: u32 stroke count; 6 floats per stroke (point count, round caps, then the
+// stroke's placement in its element: tx, ty, scale, rotation); then x, y, width
+// per point, strokes one after another. Batches name stroke ranges.
+bool g_vectorsAsTriangles = false;
+
+struct StrokeWriter {
+    std::vector<float> meta, points;
+    uint32_t strokes = 0;
+    json batches = json::array();
+    void add_stroke(const std::vector<BrushStrokeCanvasComponentPoint>& pts, bool roundCaps,
+                    float tx, float ty, float sc, float rot) {
+        meta.insert(meta.end(), {static_cast<float>(pts.size()), roundCaps ? 1.0f : 0.0f, tx, ty, sc, rot});
+        for (const auto& p : pts) { points.push_back(p.pos.x()); points.push_back(p.pos.y()); points.push_back(p.width); }
+        ++strokes;
+    }
+    void add_batch(uint32_t first, uint32_t count, const Vector4f& color) {
+        if (!count) return;
+        batches.push_back(json{{"s0", first}, {"sn", count}, {"rgba", {color.x(), color.y(), color.z(), color.w()}}});
+    }
+};
+
+// `tri` is the same strokes tessellated here: used for the bounds and the counts.
+json finish_strokes(StrokeWriter& sw, const std::vector<float>& tri, const std::filesystem::path& dir,
+                    const std::string& name, Stats& st) {
+    json j;
+    if (tri.empty() || !sw.strokes) return j;
+    std::vector<char> buf(sizeof(uint32_t) + (sw.meta.size() + sw.points.size()) * sizeof(float));
+    std::memcpy(buf.data(), &sw.strokes, sizeof(uint32_t));
+    std::memcpy(buf.data() + sizeof(uint32_t), sw.meta.data(), sw.meta.size() * sizeof(float));
+    std::memcpy(buf.data() + sizeof(uint32_t) + sw.meta.size() * sizeof(float), sw.points.data(), sw.points.size() * sizeof(float));
+    write_bytes(dir / name, buf.data(), buf.size());
+    st.meshFiles++;
+    st.meshBytes += buf.size();
+    st.meshTris += tri.size() / 6;
+    float bb[4] = {tri[0], tri[1], tri[0], tri[1]};
+    for (size_t i = 0; i + 1 < tri.size(); i += 2) {
+        bb[0] = std::min(bb[0], tri[i]);     bb[1] = std::min(bb[1], tri[i + 1]);
+        bb[2] = std::max(bb[2], tri[i]);     bb[3] = std::max(bb[3], tri[i + 1]);
+    }
+    j["bb"] = {bb[0], bb[1], bb[2], bb[3]};
+    j["f"] = name;
+    j["points"] = true;
+    j["tris"] = tri.size() / 6;
+    j["batches"] = std::move(sw.batches);
+    return j;
+}
+
 json finish_mesh(MeshWriter& mw, const std::filesystem::path& dir, const std::string& name, Stats& st) {
     json j;
     if (mw.verts.empty()) return j;
@@ -565,6 +615,15 @@ json export_component(Ctx& cx, CanvasComponentContainer& cont) {
             MeshWriter mw;
             std::vector<float> tri;
             tessellate(*b.d.points, b.d.hasRoundCaps, [](Vector2f p) { return p; }, tri);
+            if (!g_vectorsAsTriangles) {
+                StrokeWriter sw;
+                sw.add_stroke(*b.d.points, b.d.hasRoundCaps, 0.f, 0.f, 1.f, 0.f);
+                sw.add_batch(0, 1, b.d.color);
+                j = finish_strokes(sw, tri, cx.outDir / "mesh", id + ".pts", cx.st);
+                if (j.is_null()) return j;
+                j["t"] = "mesh";
+                break;
+            }
             mw.add_batch(tri, b.d.color);
             j = finish_mesh(mw, cx.outDir / "mesh", id + ".bin", cx.st);
             if (j.is_null()) return j;
@@ -577,7 +636,17 @@ json export_component(Ctx& cx, CanvasComponentContainer& cont) {
             std::vector<float> run;
             bool haveRun = false;
             Vector4f runColor{0, 0, 0, 0};
-            auto flush = [&]() { if (haveRun) mw.add_batch(run, runColor); run.clear(); haveRun = false; };
+            StrokeWriter sw;
+            std::vector<float> allTri;
+            uint32_t runFirst = 0;
+            auto flush = [&]() {
+                if (haveRun) {
+                    mw.add_batch(run, runColor);
+                    sw.add_batch(runFirst, sw.strokes - runFirst, runColor);
+                    allTri.insert(allTri.end(), run.begin(), run.end());
+                }
+                run.clear(); haveRun = false;
+            };
             for (const auto& s : g.d.subStrokes) {
                 if (s.points->empty()) continue;
                 cx.st.sourcePoints += s.points->size();
@@ -594,11 +663,18 @@ json export_component(Ctx& cx, CanvasComponentContainer& cont) {
                 const bool same = haveRun && runColor.x() == s.color.x() && runColor.y() == s.color.y() &&
                                   runColor.z() == s.color.z() && runColor.w() == s.color.w();
                 if (translucent || !same) flush();
-                if (!haveRun) { runColor = s.color; haveRun = true; }
+                if (!haveRun) { runColor = s.color; haveRun = true; runFirst = sw.strokes; }
+                sw.add_stroke(*s.points, s.hasRoundCaps, tx, ty, sc, static_cast<float>(s.coords.rotation));
                 run.insert(run.end(), tri.begin(), tri.end());
                 if (translucent) flush();   // isolated batch, like the app
             }
             flush();
+            if (!g_vectorsAsTriangles) {
+                j = finish_strokes(sw, allTri, cx.outDir / "mesh", id + ".pts", cx.st);
+                if (j.is_null()) return j;
+                j["t"] = "mesh";
+                break;
+            }
             j = finish_mesh(mw, cx.outDir / "mesh", id + ".bin", cx.st);
             if (j.is_null()) return j;
             j["t"] = "mesh";
@@ -977,6 +1053,8 @@ json export_item(Ctx& cx, DrawingProgramLayerListItem& item, bool animated = fal
 
 }  // namespace
 
+void set_vectors_as_triangles(bool on) { g_vectorsAsTriangles = on; }
+
 bool export_world(World& world, const std::filesystem::path& outDir,
                   const std::function<void(const std::string&)>& log, bool mergeRasters,
                   const std::string& forceBakeLayer) {
@@ -1084,6 +1162,7 @@ bool export_world(World& world, const std::filesystem::path& outDir,
     log("shapes: " + std::to_string(s.shapes) + " filled shape(s) exported; outlines not drawn yet: " +
         std::to_string(s.shapeOutlinesSkipped) + "; non-convex polygons skipped: " + std::to_string(s.shapesNotConvex));
     for (const std::string& n : s.notes) log("note: " + n);
+    log(std::string("vectors written as ") + (g_vectorsAsTriangles ? "triangles" : "points (the player builds the triangles)"));
     log("mesh: " + std::to_string(s.meshFiles) + " files, " + std::to_string(s.meshTris) + " triangles, " +
         mb(s.meshBytes) + " (from " + std::to_string(s.sourcePoints) + " source points = " +
         mb(s.sourcePoints * 12) + " as raw points)");

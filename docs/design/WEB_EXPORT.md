@@ -186,6 +186,24 @@ nothing is rasterised. Cost: one full-screen pass per such group that is on scre
   before (its elements do not overlap). No canvas with overlapping translucent elements or
   with blend modes has been exported yet.
 
+### 3.6 M3: vector strokes as points (2026-12-14)
+
+- **Export.** A stroke or vector group is written as its points (`mesh/*.pts`: stroke count,
+  six floats of placement per stroke, then x, y, width per point) with batches that name
+  stroke ranges. `tri-mesh` on the command line writes ready-made triangles as before, for
+  comparison.
+- **Player.** The triangles are built by the app's own `BrushStrokeTessellation.cpp`, compiled
+  unmodified into the runtime module (`tools/web-runtime-spike/tess.cpp`; the module grew
+  from 485 to 525 KB). No second implementation to keep in step.
+- **`aqs_16`:** 36.9 MB of triangles became 3.1 MB of points; the whole export went from about
+  96 MB to 62 MB. Building 1.19 million triangles from 42,039 strokes took about 0.2 s on the
+  desktop test machine. Six waypoint views against the triangle export: four identical, one
+  differs in 2 pixels, one only in the animated rig.
+- **Not done.** Tessellation runs on the main thread when a group first comes into view (one
+  hitch per group; untested on a phone; a worker or a per-frame budget would remove it).
+  1.4 MB of the 3.1 MB is the per-stroke placement and could be packed tighter. Level of
+  detail (fewer triangles when zoomed out) is not used; the app has it.
+
 ## 4. Decisions
 
 1. **Rasters: merge per layer at export.** Bake each layer's raster pieces into one tile pyramid
