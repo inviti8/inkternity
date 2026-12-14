@@ -13,10 +13,32 @@
   #mask { position: fixed; pointer-events: none; box-shadow: 0 0 0 200vmax #000; transition: opacity .25s; }
   #cover { position: fixed; inset: 0; background: #000; color: #aaa; display: flex; align-items: center;
            justify-content: center; font: 16px system-ui, sans-serif; z-index: 5; }
-  #hud, #nav { z-index: 3; }
-  #nav { position: fixed; left: 0; right: 0; bottom: 14px; display: flex; gap: 10px; justify-content: center; }
-  #nav button { font: 16px system-ui, sans-serif; padding: 10px 18px; border-radius: 8px; border: 0;
-                background: rgba(0,0,0,.6); color: #fff; }
+  #hud, #overlay, #gear, #settings { z-index: 3; }
+  #hud { display: none; }
+  /* Reader navigation (port of render_reader_branch_overlay). */
+  #overlay { position: fixed; inset: 0; pointer-events: none; }
+  #overlay > * { pointer-events: auto; }
+  #row { position: absolute; display: flex; align-items: center; transform: translateX(-50%); }
+  .choice { box-sizing: border-box; border: 0; padding: 0; background: none; cursor: pointer; flex: none;
+            display: flex; align-items: center; justify-content: center; -webkit-tap-highlight-color: transparent; }
+  .choice.float { position: absolute; transform: translate(-50%, -50%); }
+  .choice img { max-width: calc(100% - 4px); max-height: calc(100% - 4px); display: block; }
+  .choice:hover img, .choice:active img { outline: 3px solid rgb(242, 217, 115); }
+  .choice.plain { background: rgb(51, 51, 61); border: 1.5px solid rgb(224, 176, 64); border-radius: 8px;
+                  color: rgb(242, 242, 242); font: 14px Roboto, system-ui, sans-serif; padding: 0 12px;
+                  justify-content: flex-start; overflow: hidden; white-space: nowrap; }
+  .choice.plain:hover, .choice.plain:active { background: rgb(82, 69, 46); border-width: 2.5px; }
+  #backBtn { position: absolute; border: 0; background: none; color: #fff; cursor: pointer; padding: 0;
+             filter: drop-shadow(0 0 3px rgba(0,0,0,.8)); -webkit-tap-highlight-color: transparent; }
+  #backBtn svg { width: 100%; height: 100%; display: block; }
+  #gear { position: fixed; right: 10px; top: 10px; width: 36px; height: 36px; border-radius: 18px; border: 0;
+          background: rgba(0,0,0,.45); color: #fff; font-size: 20px; line-height: 36px; padding: 0; cursor: pointer;
+          opacity: .55; }
+  #gear:hover { opacity: 1; }
+  #settings { position: fixed; right: 10px; top: 54px; background: rgba(20,20,24,.94); color: #eee; border-radius: 8px;
+              padding: 12px 14px; font: 14px system-ui, sans-serif; display: none; min-width: 210px; }
+  #settings label { display: flex; align-items: center; gap: 8px; margin: 7px 0; }
+  #settings select { margin-left: auto; font: inherit; }
 </style>
 </head>
 <body>
@@ -24,11 +46,20 @@
 <div id="mask"></div>
 <div id="cover">Loading…</div>
 <div id="hud">loading…</div>
-<div id="nav"><button id="back">◀ Back</button><button id="next">Next ▶</button><button id="frame">Frame</button></div>
+<div id="overlay"><div id="row"></div></div>
+<button id="gear" aria-label="Settings">⚙</button>
+<div id="settings">
+  <label><input type="checkbox" id="setSound"> Sound</label>
+  <label><input type="checkbox" id="setFrame"> Keep the artist's framing</label>
+  <label>Detail <select id="setDetail"><option value="-0.5">Sharper</option><option value="0">Normal</option><option value="1">Lighter</option></select></label>
+  <label>Memory <select id="setMemory"><option value="1">Normal</option><option value="0.5">Low</option></select></label>
+  <label><input type="checkbox" id="setAhead"> Load the next view early</label>
+  <label><input type="checkbox" id="setStats"> Show statistics</label>
+</div>
 <script>
   addEventListener('error', e => { document.getElementById('cover')?.remove();
-    document.getElementById('hud').textContent = 'ERROR: ' + e.message + ' @' + e.lineno; });
-  addEventListener('unhandledrejection', e => { document.getElementById('hud').textContent = 'ERROR: ' + e.reason; });
+    const h = document.getElementById('hud'); h.style.display = 'block'; h.textContent = 'ERROR: ' + e.message + ' @' + e.lineno; });
+  addEventListener('unhandledrejection', e => { const h = document.getElementById('hud'); h.style.display = 'block'; h.textContent = 'ERROR: ' + e.reason; });
 </script>
 <script src="player.js"></script>
 </body>

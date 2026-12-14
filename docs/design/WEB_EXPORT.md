@@ -204,6 +204,33 @@ nothing is rasterised. Cost: one full-screen pass per such group that is on scre
   1.4 MB of the 3.1 MB is the per-stroke placement and could be packed tighter. Level of
   detail (fewer triangles when zoomed out) is not used; the app has it.
 
+### 3.7 M4: reader behaviour (2026-12-14)
+
+- **Navigation overlay** (port of `render_reader_branch_overlay`): a back button bottom-left
+  while there is history; one button per way forward, in a centred bottom row or at the
+  artist's custom position. A button wears the skin, size and position of the next stop it
+  leads to (through transition waypoints); without a skin it is a labelled box. Nothing is
+  shown at a transition waypoint. Built from page elements over the canvas, not drawn in GL.
+- **Sizing rule (new, web only).** The app sizes buttons in its own window pixels. On the web
+  they are scaled to the artist's frame, taking the authoring window as 1440 px wide
+  (`UI_REF_WIDTH`), with a 44 px minimum for touch; custom positions are relative to the
+  frame. The real authoring UI scale is not in the file: to be confirmed against the app.
+- **Audio** (AUDIO.md rule): clips are copied to `fx/`; on every arrival the player stops the
+  current clip and starts the one that applies (own clip, else inherited through the first
+  incoming edge, else silence). Sound waits for the reader's first touch where the browser
+  demands it. Untested: no exported canvas has a clip yet.
+- **Settings** (decision 6), kept between visits: sound, keep the artist's framing, detail
+  (tile level bias), memory (tile cap), load the next view early, show statistics.
+
+### 3.8 Publishing path: a static site on GitHub Pages (zynx, 2026-12-14)
+
+Pintheon will not be ready in the short term. The first publishing path is a plain static
+site: the export is a folder of files that any static host serves, and a published CI
+workflow should make putting it on GitHub Pages simple for an artist. To design in M6. Known
+constraints to design around: GitHub rejects files over 100 MB and Pages sites are limited
+to about 1 GB with a soft monthly bandwidth limit; a Pages site from a free account's
+repository is public, so this path cannot protect content per subscriber.
+
 ## 4. Decisions
 
 1. **Rasters: merge per layer at export.** Bake each layer's raster pieces into one tile pyramid
@@ -277,9 +304,9 @@ nothing is rasterised. Cost: one full-screen pass per such group that is on scre
   (done, see 3.3); tap trigger (done, see 3.3).
 - Parallax: one translation per layer (done).
 - Navigation overlay: back button, choice row for branches, skinned and custom-positioned
-  buttons (skins exported; overlay not built).
-- Audio: per-waypoint clip, loop and stop rules, browser autoplay unlock (not built).
-- Tap triggers for rigs, flip-books and particles (not built).
+  buttons (done, see 3.7).
+- Audio: per-waypoint clip, loop and stop rules, browser autoplay unlock (built, untested).
+- Tap triggers for rigs, flip-books and particles (built; only flip-books tried).
 
 ## 7. Things the canvas file does not hold today
 

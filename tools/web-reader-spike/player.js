@@ -17,7 +17,12 @@ if (!gl) { hud.textContent = 'WebGL2 not available'; throw new Error('no webgl2'
 
 const BASE = new URLSearchParams(location.search).get('scene') || '.';
 const IS_MOBILE = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-const MAX_TILES = IS_MOBILE ? 200 : 900;          // 512px RGBA tile ~= 1 MB on the GPU
+// Reader settings (WEB_EXPORT.md decision 6), kept between visits.
+const settings = Object.assign({ sound: true, frame: true, detail: 0, memory: 1, ahead: true, stats: false },
+  (() => { try { return JSON.parse(localStorage.getItem('inkReaderSettings') || '{}'); } catch { return {}; } })());
+function saveSettings() { try { localStorage.setItem('inkReaderSettings', JSON.stringify(settings)); } catch { /* private mode */ } }
+const BASE_TILES = IS_MOBILE ? 200 : 900;         // 512px RGBA tile ~= 1 MB on the GPU
+let MAX_TILES = Math.round(BASE_TILES * settings.memory);
 const MAX_PARALLEL = 6;
 const MIN_SHIFT_BEFORE_DISAPPEAR = 11;            // app: cull below 2^-11 of camera scale
 
@@ -736,7 +741,7 @@ function drawItem(it) {
   if (c.t === 'raster') {
     use(texProg, X); bindQuad();
     const pxScale = X.k * dpr;                       // device px per level-0 px
-    let L = Math.floor(Math.log2(1 / Math.max(pxScale, 1e-9)) + 0.5);   // tiles shown at 0.71x..1.41x
+    let L = Math.floor(Math.log2(1 / Math.max(pxScale, 1e-9)) + 0.5 + settings.detail);   // tiles shown at 0.71x..1.41x
     L = Math.max(0, Math.min(c.levels.length - 1, L));
     drawRasterLevel(it, X, L, sb);
   } else if (c.t === 'mesh') {
@@ -912,7 +917,7 @@ function waypointTarget(n) {
 let move = null, current = 0, pauseLeft = 0;
 // Authored-frame mask: while the reader is following waypoints, black out
 // everything outside the framing the artist saved. Free pan/zoom drops it.
-let guided = true, maskOn = true, aspect = 1;
+let guided = true, maskOn = settings.frame, aspect = 1;
 const maskEl = document.getElementById('mask');
 let coverEl = document.getElementById('cover'), quietFrames = 0, startTime = performance.now();
 function wpAspect(i) { const n = scene.waypoints[i]; return n.window[0] / n.window[1]; }
@@ -960,6 +965,7 @@ function tickMove(dt) {
   aspect = move.a0 + (move.a1 - move.a0) * t;
   if (lin >= 1) {
     setCamAbout(T.cx, T.cy, T.s, T.r); aspect = move.a1; move = null;
+    applyAudioRule(current);                             // sound changes on arrival, not on departure
     const n = scene.waypoints[current];
     if (n.transition && firstEdgeFrom(current) >= 0) pauseLeft = Math.max(n.stopTime, 0.0001);
   }
@@ -1007,10 +1013,120 @@ canvas.addEventListener('pointermove', e => {
     gesture = g;
   }
 });
-addEventListener('keydown', e => { if (e.key === 'ArrowRight') next(); else if (e.key === 'ArrowLeft') back(); else if (e.key === 'f') maskOn = !maskOn; });
-document.getElementById('frame').onclick = () => { maskOn = !maskOn; };
-document.getElementById('next').onclick = next;
-document.getElementById('back').onclick = back;
+addEventListener('keydown', e => { if (e.key === 'ArrowRight') next(); else if (e.key === 'ArrowLeft') back(); });
+
+// ---------- settings panel ----------
+function initSettings() {
+  const $ = id => document.getElementById(id), panel = $('settings');
+  $('gear').onclick = () => { panel.style.display = panel.style.display === 'block' ? 'none' : 'block'; };
+  const check = (id, key, apply) => { const el = $(id); el.checked = settings[key];
+    el.onchange = () => { settings[key] = el.checked; saveSettings(); apply(); }; apply(); };
+  const pick = (id, key, apply) => { const el = $(id); el.value = String(settings[key]);
+    el.onchange = () => { settings[key] = Number(el.value); saveSettings(); apply(); }; apply(); };
+  check('setSound', 'sound', () => { if (!settings.sound) stopAudio(); else if (scene) applyAudioRule(current); });
+  check('setFrame', 'frame', () => { maskOn = settings.frame; });
+  check('setAhead', 'ahead', () => {});
+  check('setStats', 'stats', () => { hud.style.display = settings.stats ? 'block' : 'none'; });
+  pick('setDetail', 'detail', () => {});
+  pick('setMemory', 'memory', () => { MAX_TILES = Math.round(BASE_TILES * settings.memory); });
+}
+
+// ---------- audio (AUDIO.md: one rule, applied on every arrival) ----------
+const clips = new Map();     // file -> HTMLAudioElement
+let playing = null, blockedClip = null;
+function stopAudio() { if (playing) { playing.pause(); playing = null; } blockedClip = null; }
+// The waypoint whose audio rule applies at i: i itself if it has a clip or "stop
+// audio", else whatever applies at the source of its first incoming edge.
+function resolveAudio(i, guard = 32) {
+  for (; guard > 0 && i >= 0; guard--) {
+    const n = scene.waypoints[i];
+    if (n.audio || n.stopAudio) return i;
+    const e = scene.edges.find(e => e.to === i);
+    i = e ? e.from : -1;
+  }
+  return -1;
+}
+function startClip(a) {
+  a.currentTime = 0;
+  const p = a.play();
+  // Browsers refuse sound before the reader has touched the page: try again then.
+  if (p) p.catch(() => { if (playing === a) blockedClip = a; });
+}
+function applyAudioRule(i) {
+  stopAudio();
+  if (!settings.sound) return;
+  const r = resolveAudio(i), n = r >= 0 ? scene.waypoints[r] : null;
+  if (!n || !n.audio) return;
+  let a = clips.get(n.audio);
+  if (!a) { a = new Audio(BASE + '/fx/' + n.audio); clips.set(n.audio, a); }
+  a.loop = !!n.audioLoops;
+  playing = a; startClip(a);
+}
+for (const ev of ['pointerdown', 'keydown'])
+  addEventListener(ev, () => { if (blockedClip && blockedClip === playing) { const a = blockedClip; blockedClip = null; startClip(a); } }, true);
+
+// ---------- navigation overlay (port of render_reader_branch_overlay) ----------
+// Back button bottom-left while there is history; one button per way forward,
+// in a centred bottom row or, when the artist placed it, at its own position.
+// A button wears the skin, size and position of the next STOP it leads to.
+// Sizes: the app uses 140 px buttons in its own window; here they are scaled to
+// the artist's frame, taking that window as UI_REF_WIDTH px wide.
+const UI_REF_WIDTH = 1440, BUTTON_SIDE = 140, OVERLAY_PAD = 12;
+const overlayEl = document.getElementById('overlay'), rowEl = document.getElementById('row');
+let overlayKey = '';
+function skinSource(target) {
+  let i = target;
+  for (let guard = 32; guard > 0 && scene.waypoints[i].transition; guard--) {
+    const t = firstEdgeFrom(i);
+    if (t < 0) return target;
+    i = t;
+  }
+  return scene.waypoints[i].transition ? target : i;
+}
+function navigateTo(i) { if (!scene.waypoints[current].transition) history.push(current); goTo(i); }
+function updateOverlay() {
+  const framed = guided && maskOn;
+  const fw = framed ? Math.min(winW, winH * aspect) : winW, fh = framed ? fw / aspect : winH;
+  const fx = (winW - fw) / 2, fy = (winH - fh) / 2;
+  const key = [current, history.length > 0, Math.round(fw), Math.round(fh), winW, winH].join();
+  if (key === overlayKey) return;
+  overlayKey = key;
+  for (const el of [...overlayEl.children]) if (el !== rowEl) el.remove();
+  rowEl.replaceChildren();
+  const here = scene.waypoints[current];
+  if (!here || here.transition) return;                  // auto-advancing: nothing to choose, no way back
+  const u = fw / UI_REF_WIDTH, pad = OVERLAY_PAD * u;
+  if (history.length) {
+    const b = document.createElement('button'), side = Math.max(40, BUTTON_SIDE * 0.6 * u);
+    b.id = 'backBtn'; b.setAttribute('aria-label', 'Back');
+    b.innerHTML = '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M10.83 12l4.95 4.95-1.42 1.41L8 12l6.36-6.36 1.42 1.41z"/></svg>';
+    b.style.width = b.style.height = side + 'px';
+    b.style.left = fx + 2 * pad + 'px'; b.style.top = fy + fh - 2 * pad - side + 'px';
+    b.onclick = back;
+    overlayEl.appendChild(b);
+  }
+  rowEl.style.left = fx + fw / 2 + 'px'; rowEl.style.bottom = winH - (fy + fh) + 2 * pad + 'px'; rowEl.style.gap = pad + 'px';
+  for (const e of scene.edges) {
+    if (e.from !== current) continue;
+    const src = scene.waypoints[skinSource(e.to)];
+    const side = Math.max(44, BUTTON_SIDE * u * (src.buttonScale || 1));
+    const b = document.createElement('button');
+    b.className = 'choice'; b.style.width = b.style.height = side + 'px';
+    if (src.skin) {
+      const img = new Image(); img.src = BASE + '/skins/' + src.skin; img.alt = e.label || src.label || 'Continue'; img.draggable = false;
+      b.appendChild(img);
+    } else {
+      b.classList.add('plain');
+      b.textContent = e.label || src.label || '(unnamed)';
+    }
+    b.onclick = () => navigateTo(e.to);
+    if (src.buttonPosCustom) {
+      b.classList.add('float');
+      b.style.left = fx + src.buttonPos[0] * fw + 'px'; b.style.top = fy + src.buttonPos[1] * fh + 'px';
+      overlayEl.appendChild(b);
+    } else rowEl.appendChild(b);
+  }
+}
 
 // ---------- frame loop ----------
 function resize() {
@@ -1042,7 +1158,7 @@ function frame(now) {
     drawFxRun(i, j); i = j;
   }
   const cpu = performance.now() - t0;
-  if (frameNo % 8 === 0 && scene.waypoints.length && readyCount < MAX_TILES * 0.7) {
+  if (settings.ahead && frameNo % 8 === 0 && scene.waypoints.length && readyCount < MAX_TILES * 0.7) {
     // Look ahead: prefetch what the next stop will show (and the stops an
     // auto-advancing chain of transition waypoints will pass through), so the
     // tiles are already there when the camera arrives.
@@ -1062,7 +1178,7 @@ function frame(now) {
     Object.assign(cam, saved);
   }
   pump(); evict();
-  updateMask();
+  updateMask(); updateOverlay();
   // Keep the opening view covered until its tiles and meshes have arrived.
   if (coverEl && (stats.waiting === 0 || now - startTime > 10000)) {
     if (++quietFrames > 3) { coverEl.remove(); coverEl = null; }
@@ -1089,9 +1205,10 @@ fetch(BASE + '/scene.json').then(r => r.json()).then(s => {
   scene = s;
   resize();
   loadAnchors();
+  initSettings();
   prep(scene.root, { alpha: 1, parallax: null });
   for (const b of frameBoxes) b.src = b.bb.slice();      // boxes were gathered in the starting frame
   if (scene.waypoints.length) { goTo(0, true); tickMove(0); }
   else Object.assign(cam, { x: scene.home.x, y: scene.home.y, s: scene.home.s, r: scene.home.r });
   requestAnimationFrame(frame);
-}).catch(err => { hud.textContent = 'failed to load scene: ' + err; });
+}).catch(err => { hud.style.display = 'block'; hud.textContent = 'failed to load scene: ' + err; });

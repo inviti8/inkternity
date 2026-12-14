@@ -102,6 +102,7 @@ struct Stats {
     uint64_t maskedLayers = 0, maskedPieces = 0, maskNotAppliedElements = 0, masksIgnoredAnimated = 0;
     uint64_t bakedLayers = 0, bakedElements = 0, bakeRefused = 0, blendIgnored = 0;
     uint64_t shapes = 0, shapeOutlinesSkipped = 0, shapesNotConvex = 0;
+    uint64_t audioClips = 0;
     std::vector<std::string> notes;     // what the artist should be told
     uint64_t skipped = 0;
 };
@@ -1096,6 +1097,12 @@ bool export_world(World& world, const std::filesystem::path& outDir,
             n["buttonPos"] = {w.get_button_pos().x(), w.get_button_pos().y()};
             n["buttonPosCustom"] = w.get_button_pos_custom();
             n["buttonScale"] = w.get_button_scale();
+            // Audio (AUDIO.md): the clip is copied as it is; the player applies the arrival rule.
+            if (w.has_audio()) {
+                const std::string clip = export_runtime_resource(cx, w.get_audio_id(), ".mp3");
+                if (!clip.empty()) { n["audio"] = clip; n["audioLoops"] = w.get_audio_loops(); cx.st.audioClips++; }
+            }
+            if (w.get_stop_audio()) n["stopAudio"] = true;
             if (auto skin = w.get_skin()) {
                 SkPixmap pm;
                 SkBitmap tmp;
@@ -1168,6 +1175,7 @@ bool export_world(World& world, const std::filesystem::path& outDir,
         mb(s.sourcePoints * 12) + " as raw points)");
     log("images: " + mb(s.imageBytes) + ", skins: " + mb(s.skinBytes) +
         ", skipped elements: " + std::to_string(s.skipped));
+    log("waypoints with an audio clip: " + std::to_string(s.audioClips));
     log("rigs: " + std::to_string(s.rigs) + ", particle effects: " + std::to_string(s.effects) +
         ", their files: " + mb(s.runtimeBytes));
     return true;
