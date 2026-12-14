@@ -95,6 +95,31 @@ instead of painting. The player uploads those to WebGL.
   place); tap-to-play is wired but the test canvas has no "on touch" element; additive
   blending is unverified if `butterfly1` does not use it; phones untested.
 
+### 3.2 M1 progress (`aqs_16`, 2026-12-13)
+
+In the spike exporter (`src/Export/WebExportSpike.cpp`); zynx confirmed the merged and the
+masked results against the desktop app.
+
+- **Per-layer raster merge.** Painted pieces adjacent in a layer's stacking order share one
+  tile pyramid, in the finest piece's space. A merge ends at any other element, at a pixel-size
+  difference over 2x, at a different rotation, or at a memory budget. 553 pieces became 64 tile
+  sets; tile files 1,420 to 843; size about the same (50.0 MB against 47.4 MB); 3 pieces
+  resampled; export 86 s. Textures held at the heaviest waypoint fell from 823 to 279. 32
+  merges ended on rotation: handling rotation would merge more, at the cost of resampling.
+- **Coarser levels are halved from the level below**, not redrawn from the pieces. Redrawing
+  made the export 4x slower (6 min 10 s).
+- **Masks.** Baked into painted pieces during the merge, using the app's rule. On a static
+  masked layer, runs of other static elements (strokes, shapes, text, images) are drawn to
+  raster through the app's own draw code with the mask applied. Ignored in animated groups.
+- **Collapse resolution, first rule.** A baked run uses the finest painted piece or image in
+  it; when it holds strokes, shapes or text it is also never coarser than twice the closest
+  waypoint view that shows it. Over 16,384 px a side it is refused and exported unmasked with
+  a note. Whole-layer baking at one resolution was tried and dropped: real layers span several
+  zoom levels (the sky layer asked for 85,936 x 27,391 px).
+- **Not yet tested:** baking strokes or shapes (no small masked vector layer in the test
+  canvas), inverted masks, several masks on a layer, masks in animated groups.
+- **Still to do in M1:** the scene format with hierarchical coordinates.
+
 ## 4. Decisions
 
 1. **Rasters: merge per layer at export.** Bake each layer's raster pieces into one tile pyramid
