@@ -19,6 +19,8 @@ class RectangleCanvasComponent : public CanvasComponent {
         virtual bool is_mask() const override { return d.isMask; }
         virtual bool is_mask_inverted() const override { return d.maskInvert; }
         virtual std::optional<SkPath> get_mask_path() const override;
+        // The shape's outline in component-local space (what draw() fills/strokes).
+        const SkPath& get_shape_path() const { return rectPath; }
 
         // User input data
         struct Data {

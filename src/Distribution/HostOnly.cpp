@@ -26,6 +26,8 @@
 #include "../CanvasComponents/BrushStrokeCanvasComponent.hpp"
 #include "../CanvasComponents/VectorGroupCanvasComponent.hpp"
 #include "../CanvasComponents/MyPaintLayerCanvasComponent.hpp"
+#include "../CanvasComponents/RectangleCanvasComponent.hpp"
+#include "../CanvasComponents/EllipseCanvasComponent.hpp"
 #include "../DrawingProgram/Layers/DrawingProgramLayerListItem.hpp"
 #include "../DrawingProgram/Layers/DrawingProgramLayerFolder.hpp"
 #include "../DrawingProgram/Layers/DrawingProgramLayer.hpp"
@@ -33,6 +35,7 @@
 #include "../Export/WebExportSpike.hpp"
 #include <cmath>
 #include <map>
+#include <sstream>
 #include "../Waypoints/WaypointGraph.hpp"
 #include "../Waypoints/Waypoint.hpp"
 #include "../Waypoints/Edge.hpp"
@@ -803,6 +806,7 @@ struct InvTotals {
     uint64_t flipbooks = 0, parallaxGroups = 0, parallaxLayers = 0, animFx = 0, motionPaths = 0;
     int maxDepth = 0;
     double minLog2 = 1e300, maxLog2 = -1e300;
+    std::vector<std::string> shapes;           // one line per rectangle / ellipse
 };
 void inv_walk(DrawingProgramLayerListItem& item, int depth, std::ostream& r, InvTotals& t) {
     const std::string ind(static_cast<size_t>(depth) * 2, ' ');
@@ -847,6 +851,25 @@ void inv_walk(DrawingProgramLayerListItem& item, int depth, std::ostream& r, Inv
         local[inv_type_name(type)]++;
         t.typeCount[inv_type_name(type)]++;
         if (comp.is_mask()) t.masks++;
+        if (type == CanvasComponentType::RECTANGLE || type == CanvasComponentType::ELLIPSE) {
+            auto col = [](const Vector4f& c) {
+                std::ostringstream o;
+                o << "(" << c.x() << "," << c.y() << "," << c.z() << "," << c.w() << ")";
+                return o.str();
+            };
+            std::ostringstream o;
+            o << "layer \"" << item.get_name() << "\" " << inv_type_name(type) << (comp.is_mask() ? " MASK" : "");
+            if (type == CanvasComponentType::RECTANGLE) {
+                auto& s2 = static_cast<RectangleCanvasComponent&>(comp);
+                o << " fillStrokeMode=" << static_cast<int>(s2.d.fillStrokeMode) << " fill=" << col(s2.d.fillColor)
+                  << " stroke=" << col(s2.d.strokeColor) << " strokeWidth=" << s2.d.strokeWidth;
+            } else {
+                auto& s2 = static_cast<EllipseCanvasComponent&>(comp);
+                o << " fillStrokeMode=" << static_cast<int>(s2.d.fillStrokeMode) << " fill=" << col(s2.d.fillColor)
+                  << " stroke=" << col(s2.d.strokeColor) << " strokeWidth=" << s2.d.strokeWidth;
+            }
+            t.shapes.push_back(o.str());
+        }
         if (type != CanvasComponentType::WAYPOINT) {
             const double l = inv_log2(cont.coords.inverseScale);
             lo = std::min(lo, l); hi = std::max(hi, l);
@@ -936,6 +959,8 @@ int run_canvas_inventory(const std::filesystem::path& inPath,
     r << "\n  elements:";
     for (auto& [k, v] : t.typeCount) r << " " << k << "=" << v;
     r << "\n  masks=" << t.masks << " translucentStrokes=" << t.translucentStrokes << "\n";
+    r << "=== SHAPES ===\n";
+    for (const std::string& line : t.shapes) r << "  " << line << "\n";
     r << "  strokePoints=" << t.strokePoints << " groupSubStrokes=" << t.groupSubStrokes
       << " groupPoints=" << t.groupPoints << "\n";
     r << "  mypaintTiles=" << t.mypaintTiles << " mypaintBoundsPixels=" << t.mypaintPixels

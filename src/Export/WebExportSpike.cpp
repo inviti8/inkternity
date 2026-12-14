@@ -16,6 +16,8 @@
 #include "../CanvasComponents/VectorGroupCanvasComponent.hpp"
 #include "../CanvasComponents/MyPaintLayerCanvasComponent.hpp"
 #include "../CanvasComponents/ImageCanvasComponent.hpp"
+#include "../CanvasComponents/RectangleCanvasComponent.hpp"
+#include "../CanvasComponents/EllipseCanvasComponent.hpp"
 #include "../CanvasComponents/SkeletalCanvasComponent.hpp"
 #include "../CanvasComponents/ParticleCanvasComponent.hpp"
 #include "../Waypoints/WaypointGraph.hpp"
@@ -71,6 +73,7 @@ struct Stats {
     // Layer masks (WEB_EXPORT.md decision 8).
     uint64_t maskedLayers = 0, maskedPieces = 0, maskNotAppliedElements = 0, masksIgnoredAnimated = 0;
     uint64_t bakedLayers = 0, bakedElements = 0, bakeRefused = 0, blendIgnored = 0;
+    uint64_t shapes = 0, shapeOutlinesSkipped = 0, shapesNotConvex = 0;
     std::vector<std::string> notes;     // what the artist should be told
     uint64_t skipped = 0;
 };
@@ -395,6 +398,45 @@ json finish_mesh(MeshWriter& mw, const std::filesystem::path& dir, const std::st
     return j;
 }
 
+// A closed outline as a polygon: lines as they are, curves cut into short segments.
+// First contour only (rectangles, polygons and ellipses have one).
+std::vector<Vector2f> flatten_outline(const SkPath& path) {
+    constexpr int STEPS = 32;
+    std::vector<Vector2f> out;
+    SkPath::Iter it(path, false);
+    SkPoint p[4];
+    bool started = false;
+    for (;;) {
+        const SkPath::Verb v = it.next(p);
+        if (v == SkPath::kDone_Verb) break;
+        if (v == SkPath::kMove_Verb) {
+            if (started) break;
+            started = true;
+            out.push_back({p[0].fX, p[0].fY});
+        } else if (v == SkPath::kLine_Verb) {
+            out.push_back({p[1].fX, p[1].fY});
+        } else if (v == SkPath::kQuad_Verb || v == SkPath::kConic_Verb) {
+            const float w = v == SkPath::kConic_Verb ? it.conicWeight() : 1.0f;
+            for (int i = 1; i <= STEPS; ++i) {
+                const float t = static_cast<float>(i) / STEPS, u = 1.0f - t;
+                const float a = u * u, b = 2.0f * u * t * w, c = t * t, d = a + b + c;
+                out.push_back({(a * p[0].fX + b * p[1].fX + c * p[2].fX) / d, (a * p[0].fY + b * p[1].fY + c * p[2].fY) / d});
+            }
+        } else if (v == SkPath::kCubic_Verb) {
+            for (int i = 1; i <= STEPS; ++i) {
+                const float t = static_cast<float>(i) / STEPS, u = 1.0f - t;
+                const float a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t;
+                out.push_back({a * p[0].fX + b * p[1].fX + c * p[2].fX + d * p[3].fX,
+                               a * p[0].fY + b * p[1].fY + c * p[2].fY + d * p[3].fY});
+            }
+        } else if (v == SkPath::kClose_Verb) {
+            break;
+        }
+    }
+    if (out.size() > 1 && (out.front() - out.back()).norm() < 1e-6f) out.pop_back();
+    return out;
+}
+
 struct Ctx {
     World& world;
     Ref ref;
@@ -424,6 +466,30 @@ std::string export_runtime_resource(Ctx& cx, const NetworkingObjects::NetObjID& 
     cx.st.runtimeBytes += bytes.size();
     cx.runtimeFiles.emplace(id, name);
     return name;
+}
+
+// Filled rectangle / polygon / ellipse as flat-colour triangles. Outlines and
+// non-convex polygons are not drawn yet (counted for the export summary).
+template <class Shape>
+json export_shape(Ctx& cx, const Shape& sh, const std::string& id) {
+    json j;
+    const int mode = static_cast<int>(sh.d.fillStrokeMode);     // 0 fill, 1 outline, 2 both
+    if (mode == 1 || mode == 2) cx.st.shapeOutlinesSkipped++;
+    if (mode == 1) return j;
+    const SkPath& path = sh.get_shape_path();
+    if (!path.isConvex()) { cx.st.shapesNotConvex++; return j; }
+    const std::vector<Vector2f> pts = flatten_outline(path);
+    if (pts.size() < 3) return j;
+    std::vector<float> tri;
+    for (size_t i = 1; i + 1 < pts.size(); ++i)
+        for (const Vector2f& q : {pts[0], pts[i], pts[i + 1]}) { tri.push_back(q.x()); tri.push_back(q.y()); }
+    MeshWriter mw;
+    mw.add_batch(tri, sh.d.fillColor);
+    j = finish_mesh(mw, cx.outDir / "mesh", id + ".bin", cx.st);
+    if (j.is_null()) return j;
+    j["t"] = "mesh";
+    cx.st.shapes++;
+    return j;
 }
 
 json export_component(Ctx& cx, CanvasComponentContainer& cont) {
@@ -540,6 +606,14 @@ json export_component(Ctx& cx, CanvasComponentContainer& cont) {
             j["playMode"] = pc.d.playMode;      // 0 auto, 1 on touch
             break;
         }
+        case CanvasComponentType::RECTANGLE:
+            j = export_shape(cx, static_cast<RectangleCanvasComponent&>(comp), id);
+            if (j.is_null() || j.empty()) { cx.st.skipped++; return json{}; }
+            break;
+        case CanvasComponentType::ELLIPSE:
+            j = export_shape(cx, static_cast<EllipseCanvasComponent&>(comp), id);
+            if (j.is_null() || j.empty()) { cx.st.skipped++; return json{}; }
+            break;
         case CanvasComponentType::WAYPOINT:
             return json{};   // editor chrome
         case CanvasComponentType::ARMATURE:
@@ -939,6 +1013,8 @@ bool export_world(World& world, const std::filesystem::path& outDir,
     log("drawn to raster for masking: " + std::to_string(s.bakedElements) + " element(s) in " + std::to_string(s.bakedLayers) +
         " raster(s); refused as too large: " + std::to_string(s.bakeRefused) +
         "; blend modes ignored: " + std::to_string(s.blendIgnored));
+    log("shapes: " + std::to_string(s.shapes) + " filled shape(s) exported; outlines not drawn yet: " +
+        std::to_string(s.shapeOutlinesSkipped) + "; non-convex polygons skipped: " + std::to_string(s.shapesNotConvex));
     for (const std::string& n : s.notes) log("note: " + n);
     log("mesh: " + std::to_string(s.meshFiles) + " files, " + std::to_string(s.meshTris) + " triangles, " +
         mb(s.meshBytes) + " (from " + std::to_string(s.sourcePoints) + " source points = " +
