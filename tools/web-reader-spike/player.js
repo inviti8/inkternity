@@ -338,7 +338,8 @@ function prep(node, ctx) {
     let fb = null;
     if (node.flipbook && node.flipbook.fps > 0 && node.children.length > 1) {
       fb = { cfg: node.flipbook, n: node.children.length, frame: 0, t: 0, playing: false, onScreen: false,
-             bb: [Infinity, Infinity, -Infinity, -Infinity], name: node.name };
+             bb: [Infinity, Infinity, -Infinity, -Infinity], name: node.name,
+             mp: node.motionPath && node.motionPath.points.length >= 4 ? node.motionPath : null, pathT: 0, pathRev: false };
       flipbooks.push(fb);
     }
     // index 0 draws on top -> walk the list backwards for bottom-first order
@@ -457,7 +458,8 @@ function drawItem(it) {
     return;
   }
   const cm = it.parallax ? parallaxCam(it.parallax) : cam;
-  const X = xform(it.c.xf, cm);
+  let X = xform(it.c.xf, cm);
+  if (it.fb && it.fb.mp) X = applyPath(X, it.fb, cm);
   if (X.k < 1 / (1 << MIN_SHIFT_BEFORE_DISAPPEAR)) { stats.culled++; return; }
   const sb = screenBounds(X, it.lb);
   if (sb[2] < 0 || sb[3] < 0 || sb[0] > winW || sb[1] > winH) { stats.culled++; return; }
@@ -522,10 +524,11 @@ function tickFlipbooks(dt) {
     const px = visible ? Math.max(b[2] - b[0], b[3] - b[1]) : 0;
     const minPx = fb.cfg.minPx;
     const on = minPx <= 0 ? px > 0 : px >= (fb.onScreen ? minPx * 0.8 : minPx);
-    if (on && !fb.onScreen) { fb.t = 0; fb.playing = true; }
+    if (on && !fb.onScreen) { fb.t = 0; fb.playing = true; fb.pathT = 0; fb.pathRev = false; }
     fb.onScreen = on;
     if (!on || !fb.playing) continue;
     fb.t += dt;
+    if (fb.mp) advancePath(fb, dt);
     const step = Math.floor(fb.t * fb.cfg.fps), n = fb.n;
     let i;
     if (fb.cfg.style === 0) i = Math.min(step, n - 1);                       // ONCE
@@ -533,6 +536,73 @@ function tickFlipbooks(dt) {
     else i = step % n;                                                       // LOOP
     fb.frame = fb.cfg.invert ? n - 1 - i : i;
   }
+}
+
+// ---------- motion path (port of MotionPath::advance / sample and the flip-book draw transform) ----------
+function pathTotal(mp) { let t = 0; for (const s of mp.seconds) if (s > 0) t += s; return t; }
+function advancePath(fb, dt) {
+  const total = pathTotal(fb.mp);
+  if (total <= 0) return;
+  const style = fb.mp.style;                     // 0 once, 1 loop, 2 ping-pong
+  if (style === 0) fb.pathT = Math.min(total, fb.pathT + dt);
+  else if (style === 1) fb.pathT = (fb.pathT + dt) % total;
+  else {
+    fb.pathT += fb.pathRev ? -dt : dt;
+    if (fb.pathT > total) { fb.pathT = 2 * total - fb.pathT; fb.pathRev = true; }
+    else if (fb.pathT < 0) { fb.pathT = -fb.pathT; fb.pathRev = false; }
+    fb.pathT = Math.min(total, Math.max(0, fb.pathT));
+  }
+}
+function pathSample(mp, elapsed) {
+  const n = mp.points.length / 2;
+  const P = i => [mp.points[i * 2], mp.points[i * 2 + 1]];
+  const C = (a, i) => (a && i * 2 + 1 < a.length) ? [a[i * 2], a[i * 2 + 1]] : [0, 0];
+  const secs = i => { const v = i < mp.seconds.length ? mp.seconds[i] : 1; return v > 0 ? v : 0; };
+  const e = Math.min(pathTotal(mp), Math.max(0, elapsed));
+  let seg = n - 2, segStart = 0, segLen = secs(n - 1), cum = 0;
+  for (let i = 0; i + 1 < n; i++) {
+    const len = secs(i + 1);
+    if (e <= cum + len || i + 1 === n - 1) { seg = i; segStart = cum; segLen = len; break; }
+    cum += len;
+  }
+  const u = Math.min(1, Math.max(0, segLen > 0 ? (e - segStart) / segLen : 0));
+  const eu = bezier(EASING[seg < mp.easing.length ? mp.easing[seg] : 1] || EASING[1], u);
+  const p0 = P(seg), p3 = P(seg + 1), cOut = C(mp.out, seg), cIn = C(mp.in, seg + 1);
+  const curved = cOut[0] !== 0 || cOut[1] !== 0 || cIn[0] !== 0 || cIn[1] !== 0;
+  const tangent = (sg, t) => {
+    const a = P(sg), d = P(sg + 1), o = C(mp.out, sg), ii = C(mp.in, sg + 1);
+    if (!(o[0] || o[1] || ii[0] || ii[1])) return [d[0] - a[0], d[1] - a[1]];
+    const c1 = [a[0] + o[0], a[1] + o[1]], c2 = [d[0] + ii[0], d[1] + ii[1]], mt = 1 - t;
+    return [0, 1].map(k => 3 * mt * mt * (c1[k] - a[k]) + 6 * mt * t * (c2[k] - c1[k]) + 3 * t * t * (d[k] - c2[k]));
+  };
+  let pos;
+  if (curved) {
+    const c1 = [p0[0] + cOut[0], p0[1] + cOut[1]], c2 = [p3[0] + cIn[0], p3[1] + cIn[1]], mt = 1 - eu;
+    pos = [0, 1].map(k => mt * mt * mt * p0[k] + 3 * mt * mt * eu * c1[k] + 3 * mt * eu * eu * c2[k] + eu * eu * eu * p3[k]);
+  } else pos = [p0[0] + (p3[0] - p0[0]) * eu, p0[1] + (p3[1] - p0[1]) * eu];
+  const at = (a, i, dflt) => i < a.length ? a[i] : dflt;
+  const s0 = at(mp.scale, seg, 1), s1 = at(mp.scale, seg + 1, 1);
+  const r0 = at(mp.rotation, seg, 0), r1 = at(mp.rotation, seg + 1, 0);
+  const rFactor = r0 + (r1 - r0) * eu;
+  let rot = 0;
+  if (rFactor !== 0) {
+    const ang = v => (v[0] * v[0] + v[1] * v[1] > 1e-12) ? Math.atan2(v[1], v[0]) : 0;
+    rot = rFactor * (ang(tangent(seg, u)) - ang(tangent(0, 0)));
+  }
+  return { pos, scale: s0 + (s1 - s0) * eu, rot };
+}
+// The whole flip-book travels its path: rotate + scale about the sampled point,
+// and shift so the group's start point follows it. Works in screen space, as the app does.
+function applyPath(X, fb, cm) {
+  const mp = fb.mp, smp = pathSample(mp, fb.pathT);
+  const PX = xform(mp.xf, cm);
+  const scr = p => [PX.m[0] * p[0] + PX.m[2] * p[1] + PX.t[0], PX.m[1] * p[0] + PX.m[3] * p[1] + PX.t[1]];
+  const start = scr([mp.points[0], mp.points[1]]), cur = scr(smp.pos);
+  const c = Math.cos(smp.rot) * smp.scale, s = Math.sin(smp.rot) * smp.scale;
+  // S = scale * rotation; p' = cur + S * (p + delta - cur), delta = cur - start  =>  p' = cur + S * (p - start)
+  const m = [c * X.m[0] - s * X.m[1], s * X.m[0] + c * X.m[1], c * X.m[2] - s * X.m[3], s * X.m[2] + c * X.m[3]];
+  const dx = X.t[0] - start[0], dy = X.t[1] - start[1];
+  return { m, t: [cur[0] + c * dx - s * dy, cur[1] + s * dx + c * dy], k: X.k * smp.scale };
 }
 
 // ---------- waypoint navigation (port of DrawCamera::smooth_move_to / update_main) ----------

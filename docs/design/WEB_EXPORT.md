@@ -120,6 +120,18 @@ masked results against the desktop app.
   canvas), inverted masks, several masks on a layer, masks in animated groups.
 - **Still to do in M1:** the scene format with hierarchical coordinates.
 
+### 3.3 Pulled forward from later milestones (2026-12-13)
+
+- **Filled shapes (M5).** Rectangles, polygons and ellipses with a fill are exported as
+  flat-colour triangles. Needed early: the `aqs_16` sky backdrop is two filled rectangles,
+  and without them the dark canvas colour showed through the painted sky. Not done: shape
+  outlines, non-convex polygons (both counted in the export summary), text.
+- **Flip-book motion path (M4).** The player ports `MotionPath::sample` / `advance` and the
+  draw transform from `DrawingProgramLayerListItem::draw` (rotate and scale about the sampled
+  point, start node follows it). Restarts with the flip-book's auto trigger. Checked only by
+  screenshots of the one `aqs_16` path (straight, scale 1 to 0, play once); curved paths,
+  rotation along the path, loop and ping-pong are untested.
+
 ## 4. Decisions
 
 1. **Rasters: merge per layer at export.** Bake each layer's raster pieces into one tile pyramid
@@ -189,7 +201,7 @@ masked results against the desktop app.
 - Transition chains: auto-advance through transition waypoints with stop time, history that
   skips them (done in spike).
 - Flip-books: frame stepping, play styles, auto trigger with size gate (done); motion path
-  (not done); tap trigger (not done).
+  (done, see 3.3); tap trigger (not done).
 - Parallax: one translation per layer (done).
 - Navigation overlay: back button, choice row for branches, skinned and custom-positioned
   buttons (skins exported; overlay not built).
