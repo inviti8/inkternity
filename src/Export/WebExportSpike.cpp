@@ -917,7 +917,8 @@ json export_item(Ctx& cx, DrawingProgramLayerListItem& item, bool animated = fal
     j["visible"] = item.get_visible();
     j["alpha"] = item.get_alpha();
     j["blend"] = static_cast<int>(item.get_blend_mode());
-    if (static_cast<int>(item.get_blend_mode()) != 3) {   // 3 = normal (SrcOver)
+    // 3 = normal (SrcOver). The player also does plus (12), screen (14) and multiply (24).
+    if (const int bm = static_cast<int>(item.get_blend_mode()); bm != 3 && bm != 12 && bm != 14 && bm != 24) {
         cx.st.blendIgnored++;
         cx.st.notes.push_back("blend mode on \"" + item.get_name() + "\" is ignored on the web (drawn as normal)");
     }

@@ -76,7 +76,7 @@ gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.ST
 let scene = null;
 const cam = { x: 0, y: 0, s: 1, r: 0 };
 let winW = 1, winH = 1, dpr = 1;
-const stats = { draws: 0, tris: 0, tilesDrawn: 0, culled: 0, fallback: 0, waiting: 0 };
+const stats = { draws: 0, tris: 0, tilesDrawn: 0, culled: 0, fallback: 0, waiting: 0, groups: 0 };
 let frameNo = 0;
 
 // ---------- texture cache (LRU) ----------
@@ -327,7 +327,7 @@ function drawFxRun(a, b) {
   fxRun = { begun: false };
   for (let k = a; k <= b; k++) drawItem(items[k]);
   if (fxRun.begun) {
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    bindTarget();
     use(texProg, { m: [1, 0, 0, 1], t: [0, 0] }); bindQuad();
     gl.bindTexture(gl.TEXTURE_2D, fxFbo.tex);
     gl.uniform4f(texProg.u.u_rect, 0, 0, winW, winH);
@@ -464,23 +464,44 @@ function toW(xf, lx, ly) {
   const cs = Math.cos(xf.r), sn = Math.sin(xf.r);
   return [xf.x + (cs * lx - sn * ly) * xf.s, xf.y + (sn * lx + cs * ly) * xf.s];
 }
+// A layer or folder with opacity below 1 or a blend mode is composited as ONE
+// picture, as the app does (it draws every layer into its own off-screen layer).
+// Fading each element separately would let overlapping elements show through one
+// another. Such a group is drawn off-screen and laid down in one go; the list
+// gets a begin and an end marker around its items.
+// Blend modes the GPU can do directly (Skia numbering). Others draw as normal.
+const BLEND = { 12: [gl.ONE, gl.ONE], 14: [gl.ONE, gl.ONE_MINUS_SRC_COLOR], 24: [gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA] };   // plus, screen, multiply
 function prep(node, ctx) {
   if (!node.visible || node.kind === 1) return;            // hidden, or SKETCH kind
-  ctx = Object.assign({}, ctx, { alpha: ctx.alpha * node.alpha });
+  const start = items.length;
+  prepNode(node, ctx);
+  const count = items.length - start, blend = BLEND[node.blend] || null;
+  if (!count) return;
+  if ((node.alpha < 1 && count > 1) || blend) {
+    const begin = { g: 'begin', c: { t: 'group' }, alpha: node.alpha, blend, end: 0, name: node.name };
+    items.splice(start, 0, begin);
+    items.push({ g: 'end', c: { t: 'group' }, begin });
+    begin.count = count;
+  } else {
+    for (let i = start; i < items.length; i++) items[i].alpha *= node.alpha;
+  }
+}
+function prepNode(node, ctx) {
+  ctx = Object.assign({}, ctx);
   if (node.parallaxGroup) ctx.parallax = node.parallaxGroup;
   if (node.children) {
     let fb = null;
     if (node.flipbook && node.flipbook.fps > 0 && node.children.length > 1) {
       fb = { cfg: node.flipbook, n: node.children.length, frame: 0, t: 0, playing: false, onScreen: false,
              bb: [Infinity, Infinity, -Infinity, -Infinity], name: node.name,
-             mp: node.motionPath && node.motionPath.points.length >= 4 ? node.motionPath : null, pathT: 0, pathRev: false, parallax: ctx.parallax || null };
+             mp: node.motionPath && node.motionPath.points.length >= 4 ? node.motionPath : null, pathT: 0, pathRev: false, parallax: null };
       flipbooks.push(fb);
       frameBoxes.push({ a: frameA, src: null, bb: fb.bb });
     }
     if (node.animFx) {
       const mp = node.motionPath && node.motionPath.points.length >= 4 ? node.motionPath : null;
       ctx.fxg = { mp, pathT: 0, pathRev: false, minPx: node.animFxMinPx || 0, open: true, dx: 0, dy: 0,
-                  bb: [Infinity, Infinity, -Infinity, -Infinity], parallax: ctx.parallax || null, name: node.name };
+                  bb: [Infinity, Infinity, -Infinity, -Infinity], parallax: null, name: node.name };
       fxGroups.push(ctx.fxg);
       frameBoxes.push({ a: frameA, src: null, bb: ctx.fxg.bb });
     }
@@ -496,6 +517,9 @@ function prep(node, ctx) {
     if (!lb) continue;
     const it = { c, lb, layer: node, alpha: ctx.alpha, fb: ctx.fb || null, fbIndex: ctx.fbIndex || 0,
                  parallax: depth !== 0 && ctx.parallax ? { g: ctx.parallax, depth } : null };
+    // A group's trigger box is tested with the camera its content is drawn with.
+    if (ctx.fxg && !ctx.fxg.parallax) ctx.fxg.parallax = it.parallax;
+    if (it.fb && !it.fb.parallax) it.fb.parallax = it.parallax;
     if (ctx.fxg) {
       it.fxg = ctx.fxg;
       for (const [lx, ly] of [[lb[0], lb[1]], [lb[2], lb[1]], [lb[0], lb[3]], [lb[2], lb[3]]]) {
@@ -599,7 +623,68 @@ function loadMesh(c) {
   }).catch(() => { c.mesh = { state: 'failed' }; });
 }
 
+// True if anything of the group that starts at items[i] would be drawn.
+function groupVisible(i) {
+  for (let k = i + 1, depth = 0; k < items.length; k++) {
+    const it = items[k];
+    if (it.g === 'begin') { depth++; continue; }
+    if (it.g === 'end') { if (depth-- === 0) return false; continue; }
+    const cm = it.parallax ? parallaxCam(it.parallax) : cam;
+    let X = xform(it.c.xf, cm);
+    if (it.fb && it.fb.mp) X = applyPath(X, it.fb, cm);
+    if (!(X.k >= 1 / (1 << MIN_SHIFT_BEFORE_DISAPPEAR))) continue;
+    const sb = screenBounds(X, it.lb);
+    if (!(sb[2] < 0 || sb[3] < 0 || sb[0] > winW || sb[1] > winH)) return true;
+  }
+  return false;
+}
+function groupEnd(i) {       // index of the end marker of the group starting at items[i]
+  for (let k = i + 1, depth = 0; k < items.length; k++) {
+    if (items[k].g === 'begin') depth++;
+    else if (items[k].g === 'end' && depth-- === 0) return k;
+  }
+  return items.length - 1;
+}
+const targets = [];          // off-screen targets of the groups being drawn, innermost last
+const targetPool = [];
+function makeTarget() {
+  const t = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, canvas.width, canvas.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  const fb = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+  return { tex: t, fb, w: canvas.width, h: canvas.height };
+}
+function bindTarget() { gl.bindFramebuffer(gl.FRAMEBUFFER, targets.length ? targets[targets.length - 1].fb : null); }
+function beginGroup() {
+  const d = targets.length;
+  let t = targetPool[d];
+  if (!t || t.w !== canvas.width || t.h !== canvas.height) {
+    if (t) { gl.deleteTexture(t.tex); gl.deleteFramebuffer(t.fb); }
+    t = targetPool[d] = makeTarget();
+  }
+  targets.push(t); bindTarget();
+  gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+}
+function endGroup(begin) {
+  const t = targets.pop(); bindTarget();
+  use(texProg, { m: [1, 0, 0, 1], t: [0, 0] }); bindQuad();
+  gl.bindTexture(gl.TEXTURE_2D, t.tex);
+  gl.uniform4f(texProg.u.u_rect, 0, 0, winW, winH);
+  gl.uniform4f(texProg.u.u_uv, 0, 1, 1, 0);
+  gl.uniform1f(texProg.u.u_alpha, begin.alpha);
+  if (begin.blend) gl.blendFunc(begin.blend[0], begin.blend[1]);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  if (begin.blend) gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  stats.draws++; stats.groups++;
+}
 function drawItem(it) {
+  if (it.g) return;
   if (it.fb && it.fb.frame !== it.fbIndex && !requestOnly) {
     // Hidden flip-book frame: fetch its tiles now so it is sharp the first time it shows.
     if (!it.fb.onScreen) return;
@@ -906,7 +991,7 @@ function frame(now) {
   frameNo++;
   resize();
   tickMove(dt); tickFrame(); tickFlipbooks(dt); tickFxGroups(dt); tickRuntime(dt);
-  stats.draws = stats.tris = stats.tilesDrawn = stats.culled = stats.fallback = stats.waiting = 0;
+  stats.draws = stats.tris = stats.tilesDrawn = stats.culled = stats.fallback = stats.waiting = stats.groups = 0;
   curProg = null;
   gl.viewport(0, 0, canvas.width, canvas.height);
   const bg = scene.background;
@@ -915,6 +1000,8 @@ function frame(now) {
   gl.activeTexture(gl.TEXTURE0);
   const t0 = performance.now();
   for (let i = 0; i < items.length; i++) {
+    if (items[i].g === 'begin') { if (groupVisible(i)) beginGroup(); else i = groupEnd(i); continue; }
+    if (items[i].g === 'end') { endGroup(items[i].begin); continue; }
     if (items[i].c.t !== 'fx') { drawItem(items[i]); continue; }
     let j = i;
     while (j + 1 < items.length && items[j + 1].c.t === 'fx' && items[j + 1].layer === items[i].layer) j++;
@@ -951,7 +1038,7 @@ function frame(now) {
     let ready = 0; for (const e of tex.values()) if (e.state === 'ready') ready++;
     hudText =
       `fps ${(accN / acc).toFixed(0)}  worst ${(worst * 1000).toFixed(0)} ms  cpu-submit ${cpu.toFixed(1)} ms\n` +
-      `draws ${stats.draws}  tiles ${stats.tilesDrawn}  tris ${Math.round(stats.tris).toLocaleString()}  culled ${stats.culled}/${items.length}\n` +
+      `draws ${stats.draws}  tiles ${stats.tilesDrawn}  tris ${Math.round(stats.tris).toLocaleString()}  culled ${stats.culled}/${items.length}  groups ${stats.groups}\n` +
       `textures ${ready} (${(gpuBytes / 1048576).toFixed(0)} MB)  queue ${queue.length}+${loading}  stand-ins ${stats.fallback}  waiting ${stats.waiting}\n` +
       `meshes ${(meshBytes / 1048576).toFixed(1)} MB (${Math.round(meshTrisLoaded).toLocaleString()} tris)\n` +
       `runtime ${rtState}  rigs ${dynItems.filter(i => i.c.t === 'rig' && i.c.rt && i.c.rt.state === 'ready').length}` +

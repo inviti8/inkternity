@@ -169,6 +169,23 @@ How decision 4 is built (zynx agreed to automatic anchors). Scene version 1.
 - **Not in this step:** stable IDs, the resource table with content-hashed names (both
   wanted by events and by packaging, M6).
 
+### 3.5 Group opacity and blend modes: done in the player, not by collapsing (2026-12-14)
+
+This replaces the collapse half of decision 7. Baking a group to one raster has a hard size
+limit (a sky layer of `aqs_16` would have needed 85,936 x 27,391 px) and turns its vectors
+into pixels. The player instead does what the app does: a layer or folder with opacity below
+1 (and more than one element) or a supported blend mode is drawn into an off-screen target
+and laid down in one go. Exact at any zoom, no size limit, works inside animated groups, and
+nothing is rasterised. Cost: one full-screen pass per such group that is on screen.
+
+- Blend modes done on the GPU: plus, screen, multiply (multiply is exact over an opaque
+  backdrop, which the canvas background always gives at the top level). Other modes still
+  draw as normal, with the export note.
+- Masks are still baked at export (decision 8).
+- Checked on `aqs_16`: its one translucent multi-element layer draws pixel-identical to
+  before (its elements do not overlap). No canvas with overlapping translucent elements or
+  with blend modes has been exported yet.
+
 ## 4. Decisions
 
 1. **Rasters: merge per layer at export.** Bake each layer's raster pieces into one tile pyramid
@@ -189,7 +206,8 @@ How decision 4 is built (zynx agreed to automatic anchors). Scene version 1.
    spike. A separate portrait framing per waypoint is a possible later authoring feature.
 6. **Player settings.** Expose quality options (tile detail bias, look-ahead on or off, memory
    cap) so slower devices can trade sharpness for smoothness.
-7. **Advanced static groups are collapsed at export; blend modes are ignored in the first
+7. *(Superseded in part by 3.5: groups are composited in the player, not collapsed.)*
+   **Advanced static groups are collapsed at export; blend modes are ignored in the first
    version** (zynx, 2026-12-13). A folder that is not animated is flattened at export, so the
    player never composites a nested group. Blend modes other than normal are drawn as normal
    everywhere, with a warning at export; supporting them is a later step. Animated groups
