@@ -70,6 +70,7 @@ struct Stats {
     uint64_t mergeSplitsScale = 0, mergeSplitsRotation = 0, mergeSplitsMemory = 0;
     // Layer masks (WEB_EXPORT.md decision 8).
     uint64_t maskedLayers = 0, maskedPieces = 0, maskNotAppliedElements = 0, masksIgnoredAnimated = 0;
+    uint64_t bakedLayers = 0, bakedElements = 0, bakeRefused = 0, blendIgnored = 0;
     std::vector<std::string> notes;     // what the artist should be told
     uint64_t skipped = 0;
 };
@@ -183,6 +184,73 @@ json export_single_piece(RasterPiece& piece, const std::filesystem::path& dir,
     return j;
 }
 
+// Writes a tile pyramid for a W x H pixel area. `renderLevel0` fills one level-0
+// tile (allocating it) and returns false when there is nothing there. Every coarser
+// level is made by halving the level below it (four tiles into one), so the cost
+// of drawing the content is paid once and not again at every zoom level. Fully
+// empty tiles are skipped. Level sizes are exact (fractional) so each level is
+// exactly half the one below.
+json build_pyramid(int W, int H, const std::filesystem::path& dir, const std::string& prefix, Stats& st,
+                   const std::function<bool(SkBitmap& tile, int x0, int y0, int w, int h)>& renderLevel0) {
+    const SkSamplingOptions sampling(SkFilterMode::kLinear);
+    std::map<std::pair<int, int>, SkBitmap> below, here;   // non-empty tiles by (column, row)
+    json levels = json::array();
+    for (int level = 0;; ++level) {
+        const double scale = 1.0 / static_cast<double>(1 << level);
+        const double lw = W * scale, lh = H * scale;
+        const int iw = static_cast<int>(std::ceil(lw)), ih = static_cast<int>(std::ceil(lh));
+        json tiles = json::array();
+        here.clear();
+        for (int y0 = 0; y0 < ih; y0 += TILE) {
+            for (int x0 = 0; x0 < iw; x0 += TILE) {
+                const int w = std::min(TILE, iw - x0), h = std::min(TILE, ih - y0);
+                const int tx = x0 / TILE, ty = y0 / TILE;
+                SkBitmap tile;
+                if (level == 0) {
+                    if (!renderLevel0(tile, x0, y0, w, h)) continue;
+                } else {
+                    const SkBitmap* kids[4] = {nullptr, nullptr, nullptr, nullptr};
+                    bool any = false;
+                    for (int i = 0; i < 4; ++i) {
+                        auto it = below.find({tx * 2 + (i & 1), ty * 2 + (i >> 1)});
+                        if (it != below.end()) { kids[i] = &it->second; any = true; }
+                    }
+                    if (!any) continue;
+                    if (!tile.tryAllocPixels(SkImageInfo::Make(w, h, kRGBA_8888_SkColorType, kPremul_SkAlphaType))) continue;
+                    tile.eraseARGB(0, 0, 0, 0);
+                    SkCanvas canvas(tile);
+                    for (int i = 0; i < 4; ++i) {
+                        if (!kids[i]) continue;
+                        const SkRect dst = SkRect::MakeXYWH((i & 1) * (TILE / 2.0f), (i >> 1) * (TILE / 2.0f),
+                                                            kids[i]->width() / 2.0f, kids[i]->height() / 2.0f);
+                        canvas.drawImageRect(kids[i]->asImage(), dst, sampling);
+                    }
+                }
+                SkPixmap pm;
+                if (!tile.peekPixels(&pm) || region_is_empty(pm, 0, 0, w, h)) continue;
+                SkDynamicMemoryWStream ws;
+                SkPngEncoder::Options opt;
+                opt.fZLibLevel = 6;
+                if (!SkPngEncoder::Encode(&ws, pm, opt)) continue;
+                const auto data = ws.detachAsData();
+                const std::string name = prefix + "_L" + std::to_string(level) + "_" +
+                                         std::to_string(tx) + "_" + std::to_string(ty) + ".png";
+                if (!write_bytes(dir / name, data->data(), data->size())) continue;
+                st.rasterFiles++;
+                st.rasterBytes += data->size();
+                if (level == 0) st.rasterLevel0Bytes += data->size();
+                tiles.push_back(json{{"f", name}, {"x", x0}, {"y", y0}, {"w", w}, {"h", h}});
+                tile.setImmutable();
+                here.emplace(std::make_pair(tx, ty), std::move(tile));
+            }
+        }
+        levels.push_back(json{{"w", lw}, {"h", lh}, {"tiles", std::move(tiles)}});
+        if (std::max(iw, ih) <= TILE) break;
+        below.swap(here);
+    }
+    return levels;
+}
+
 // Several pieces of one layer, adjacent in stacking order, drawn into ONE tile
 // pyramid. The pyramid lives in the space of the finest piece, so that piece keeps
 // its pixels and coarser ones are scaled up (by at most MERGE_MAX_RATIO). Every
@@ -253,84 +321,29 @@ json export_merged_run(std::vector<RasterPiece>& run, const std::filesystem::pat
     const int W = static_cast<int>(std::ceil(all.fRight)) - X0, H = static_cast<int>(std::ceil(all.fBottom)) - Y0;
     j["ox"] = X0; j["oy"] = Y0; j["w"] = W; j["h"] = H;
 
-    // Level 0 is drawn from the pieces. Every coarser level is made by halving the
-    // level below it (four tiles into one), so the cost of stacked, overlapping
-    // pieces is paid once and not again at every zoom level.
     const SkSamplingOptions sampling(SkFilterMode::kLinear);
-    std::map<std::pair<int, int>, SkBitmap> below, here;   // non-empty tiles by (column, row)
-    json levels = json::array();
-    for (int level = 0;; ++level) {
-        const double scale = 1.0 / static_cast<double>(1 << level);
-        const double lw = W * scale, lh = H * scale;                 // exact (may be fractional)
-        const int iw = static_cast<int>(std::ceil(lw)), ih = static_cast<int>(std::ceil(lh));
-        json tiles = json::array();
-        here.clear();
-        for (int y0 = 0; y0 < ih; y0 += TILE) {
-            for (int x0 = 0; x0 < iw; x0 += TILE) {
-                const int w = std::min(TILE, iw - x0), h = std::min(TILE, ih - y0);
-                const int tx = x0 / TILE, ty = y0 / TILE;
-                SkBitmap tile;
-                if (level == 0) {
-                    // This tile's footprint in merged space.
-                    const SkRect foot = SkRect::MakeXYWH(static_cast<float>(X0 + x0), static_cast<float>(Y0 + y0),
-                                                         static_cast<float>(w), static_cast<float>(h));
-                    bool any = false;
-                    for (auto& pl : placed) if (SkRect::Intersects(pl.dst, foot)) { any = true; break; }
-                    if (!any) continue;
-                    if (!tile.tryAllocPixels(SkImageInfo::Make(w, h, kRGBA_8888_SkColorType, kPremul_SkAlphaType))) continue;
-                    tile.eraseARGB(0, 0, 0, 0);
-                    SkCanvas canvas(tile);
-                    canvas.translate(-foot.fLeft, -foot.fTop);
-                    if (haveKeep) canvas.clipPath(keep, SkClipOp::kIntersect, true);
-                    for (const SkPath& hole : holes) canvas.clipPath(hole, SkClipOp::kDifference, true);
-                    for (auto& pl : placed) {
-                        if (!SkRect::Intersects(pl.dst, foot)) continue;
-                        canvas.save();
-                        canvas.concat(pl.m);
-                        canvas.drawImage(pl.img, 0, 0, sampling);
-                        canvas.restore();
-                    }
-                } else {
-                    const SkBitmap* kids[4] = {nullptr, nullptr, nullptr, nullptr};
-                    bool any = false;
-                    for (int i = 0; i < 4; ++i) {
-                        auto it = below.find({tx * 2 + (i & 1), ty * 2 + (i >> 1)});
-                        if (it != below.end()) { kids[i] = &it->second; any = true; }
-                    }
-                    if (!any) continue;
-                    if (!tile.tryAllocPixels(SkImageInfo::Make(w, h, kRGBA_8888_SkColorType, kPremul_SkAlphaType))) continue;
-                    tile.eraseARGB(0, 0, 0, 0);
-                    SkCanvas canvas(tile);
-                    for (int i = 0; i < 4; ++i) {
-                        if (!kids[i]) continue;
-                        const SkRect dst = SkRect::MakeXYWH((i & 1) * (TILE / 2.0f), (i >> 1) * (TILE / 2.0f),
-                                                            kids[i]->width() / 2.0f, kids[i]->height() / 2.0f);
-                        canvas.drawImageRect(kids[i]->asImage(), dst, sampling);
-                    }
-                }
-                SkPixmap pm;
-                if (!tile.peekPixels(&pm) || region_is_empty(pm, 0, 0, w, h)) continue;
-                SkDynamicMemoryWStream ws;
-                SkPngEncoder::Options opt;
-                opt.fZLibLevel = 6;
-                if (!SkPngEncoder::Encode(&ws, pm, opt)) continue;
-                const auto data = ws.detachAsData();
-                const std::string name = prefix + "_L" + std::to_string(level) + "_" +
-                                         std::to_string(tx) + "_" + std::to_string(ty) + ".png";
-                if (!write_bytes(dir / name, data->data(), data->size())) continue;
-                st.rasterFiles++;
-                st.rasterBytes += data->size();
-                if (level == 0) st.rasterLevel0Bytes += data->size();
-                tiles.push_back(json{{"f", name}, {"x", x0}, {"y", y0}, {"w", w}, {"h", h}});
-                tile.setImmutable();
-                here.emplace(std::make_pair(tx, ty), std::move(tile));
-            }
+    json levels = build_pyramid(W, H, dir, prefix, st, [&](SkBitmap& tile, int x0, int y0, int w, int h) {
+        // This tile's footprint in merged space.
+        const SkRect foot = SkRect::MakeXYWH(static_cast<float>(X0 + x0), static_cast<float>(Y0 + y0),
+                                             static_cast<float>(w), static_cast<float>(h));
+        bool any = false;
+        for (auto& pl : placed) if (SkRect::Intersects(pl.dst, foot)) { any = true; break; }
+        if (!any) return false;
+        if (!tile.tryAllocPixels(SkImageInfo::Make(w, h, kRGBA_8888_SkColorType, kPremul_SkAlphaType))) return false;
+        tile.eraseARGB(0, 0, 0, 0);
+        SkCanvas canvas(tile);
+        canvas.translate(-foot.fLeft, -foot.fTop);
+        if (haveKeep) canvas.clipPath(keep, SkClipOp::kIntersect, true);
+        for (const SkPath& hole : holes) canvas.clipPath(hole, SkClipOp::kDifference, true);
+        for (auto& pl : placed) {
+            if (!SkRect::Intersects(pl.dst, foot)) continue;
+            canvas.save();
+            canvas.concat(pl.m);
+            canvas.drawImage(pl.img, 0, 0, sampling);
+            canvas.restore();
         }
-        levels.push_back(json{{"w", lw}, {"h", lh}, {"tiles", std::move(tiles)}});
-        if (level == 0) placed.clear();          // source pieces are no longer needed
-        if (std::max(iw, ih) <= TILE) break;
-        below.swap(here);
-    }
+        return true;
+    });
     j["levels"] = std::move(levels);
     j["t"] = "raster";
     j["merged"] = run.size();
@@ -391,6 +404,9 @@ struct Ctx {
     std::unordered_map<NetworkingObjects::NetObjID, std::string> imageFiles;
     std::unordered_map<NetworkingObjects::NetObjID, std::string> runtimeFiles;
     bool mergeRasters = true;
+    std::string forceBakeLayer;      // test aid: bake this layer as if it were masked
+    std::vector<CoordSpaceHelper> waypointCams;
+    std::vector<Vector2f> waypointWindows;
 };
 
 // Copies an embedded resource (rig JSON, rig atlas, particle library) to
@@ -539,6 +555,93 @@ json export_component(Ctx& cx, CanvasComponentContainer& cont) {
     return j;
 }
 
+// Largest side, in pixels, a baked layer may have. Beyond this the content spans
+// too wide a zoom range to bake at one resolution (decision 7's exception).
+constexpr int BAKE_MAX_PX = 16384;
+
+bool is_live_element(CanvasComponentType t) {
+    return t == CanvasComponentType::SKELETAL || t == CanvasComponentType::PARTICLE;
+}
+
+// Collapse: draw a layer's static elements (painted pieces, strokes, shapes, text,
+// images) through the app's own drawing code into one tile pyramid, with the
+// layer's mask applied. Same approach as Flatten Layer (RasterFlatten.cpp), but
+// on a CPU surface and tile by tile. Resolution: the finest painted piece or
+// image on the layer, and never coarser than twice the closest waypoint view that
+// shows the layer (so strokes stay sharp where the reader is taken).
+// Returns null (and leaves a note) when the result would be too large.
+json bake_layer(Ctx& cx, DrawingProgramLayerListItem& item,
+                const std::vector<CanvasComponentContainer*>& sources, const std::string& prefix) {
+    json j;
+    std::optional<SCollision::AABB<WorldScalar>> bounds;
+    std::optional<WorldScalar> targetInv;
+    bool hasVector = false;     // anything with no pixel size of its own
+    for (auto* c : sources) {
+        const auto& wb = c->get_world_bounds();
+        if (!wb.has_value()) continue;
+        if (!bounds) bounds = wb.value(); else bounds->include_aabb_in_bounds(wb.value());
+        const auto t = c->get_comp().get_type();
+        if (t == CanvasComponentType::MYPAINTLAYER || t == CanvasComponentType::IMAGE)
+            { if (!targetInv || c->coords.inverseScale < *targetInv) targetInv = c->coords.inverseScale; }
+        else hasVector = true;
+    }
+    if (!bounds) return j;
+    // Painted pieces and images already fix the detail that exists; the waypoint
+    // rule only matters once strokes, shapes or text are in the mix.
+    for (size_t i = 0; hasVector && i < cx.waypointCams.size(); ++i) {
+        const CoordSpaceHelper& cam = cx.waypointCams[i];
+        // Does this waypoint's view touch the layer? (Bounding boxes, rotation ignored.)
+        const Vector2f lo = cam.to_space(bounds->min), hi = cam.to_space(bounds->max);
+        const Vector2f win = cx.waypointWindows[i];
+        if (std::max(lo.x(), hi.x()) < 0 || std::max(lo.y(), hi.y()) < 0 ||
+            std::min(lo.x(), hi.x()) > win.x() || std::min(lo.y(), hi.y()) > win.y()) continue;
+        const WorldScalar wanted = cam.inverseScale.divide_double(2.0);
+        if (!targetInv || wanted < *targetInv) targetInv = wanted;
+    }
+    const WorldVec dim = bounds->dim();
+    if (!targetInv) {   // nothing to go by: a 4096 px bake
+        const WorldScalar a = dim.x().divide_double(4096.0), b = dim.y().divide_double(4096.0);
+        targetInv = a > b ? a : b;
+    }
+    const CoordSpaceHelper target(bounds->min, *targetInv, 0.0);
+    const Vector2f resF = target.to_space(bounds->max);
+    if (!(resF.x() <= BAKE_MAX_PX && resF.y() <= BAKE_MAX_PX)) {
+        cx.st.bakeRefused++;
+        cx.st.notes.push_back(std::to_string(sources.size()) + " element(s) on layer \"" + item.get_name() +
+                              "\" could not be turned into raster: at the detail needed that would be " +
+                              std::to_string(static_cast<long long>(resF.x())) + " x " + std::to_string(static_cast<long long>(resF.y())) +
+                              " px (limit " + std::to_string(BAKE_MAX_PX) + ")");
+        return j;
+    }
+    const int W = std::max(1, static_cast<int>(std::ceil(resF.x()))), H = std::max(1, static_cast<int>(std::ceil(resF.y())));
+
+    json levels = build_pyramid(W, H, cx.outDir / "tiles", prefix, cx.st, [&](SkBitmap& tile, int x0, int y0, int w, int h) {
+        if (!tile.tryAllocPixels(SkImageInfo::Make(w, h, kRGBA_8888_SkColorType, kPremul_SkAlphaType))) return false;
+        tile.eraseARGB(0, 0, 0, 0);
+        SkCanvas canvas(tile);
+        // Point the app's camera at this tile (the trick Flatten Layer uses).
+        DrawData dd = cx.world.drawData;
+        dd.cam.c = CoordSpaceHelper(target.from_space(Vector2f{static_cast<float>(x0), static_cast<float>(y0)}), *targetInv, 0.0);
+        dd.cam.set_viewing_area(Vector2f{static_cast<float>(w), static_cast<float>(h)});
+        dd.refresh_draw_optimizing_values();
+        canvas.save();
+        cx.world.drawProg.drawCache.apply_layer_mask_clip(item, &canvas, dd);
+        for (auto* c : sources) c->draw_with_predraw_data(&canvas, dd, c->calculate_predraw_data(dd));
+        canvas.restore();
+        return true;
+    });
+    cx.st.rasterPixelsL0 += static_cast<uint64_t>(W) * static_cast<uint64_t>(H);
+    j["ox"] = 0; j["oy"] = 0; j["w"] = W; j["h"] = H;
+    j["levels"] = std::move(levels);
+    j["t"] = "raster";
+    j["baked"] = sources.size();
+    j["xf"] = xf_to_json(target, cx.ref);
+    cx.st.rasterOutputs++;
+    cx.st.bakedLayers++;
+    cx.st.bakedElements += sources.size();
+    return j;
+}
+
 // A layer's elements in stacking order. Painted pieces that sit next to each other
 // in that order are merged into one tile pyramid; anything else between them (a
 // stroke, an image, a rig) ends the merge, so stacking is never changed. A merge is
@@ -561,6 +664,15 @@ void export_layer_components(Ctx& cx, DrawingProgramLayerListItem& item, json& c
         cx.st.notes.push_back("mask ignored on layer \"" + item.get_name() + "\": it is inside an animated group");
         masks.clear();
     }
+    // On a static masked layer everything is turned into raster so the mask can be
+    // baked in. Painted pieces keep their own exact tiles (the merge below); each
+    // run of other static elements between them (strokes, shapes, text, images) is
+    // drawn to its own raster by bake_layer. Stacking order is unchanged. Rigs and
+    // particle effects stay live and are not masked.
+    const bool forced = !cx.forceBakeLayer.empty() && item.get_name() == cx.forceBakeLayer;
+    const bool bakeOthers = (!masks.empty() || forced) && !animated;
+    std::vector<CanvasComponentContainer*> otherRun;
+    uint64_t bakedHere = 0, liveHere = 0;
     uint64_t maskedHere = 0, notMaskedHere = 0;
 #ifdef HVYM_HAS_LIBMYPAINT
     std::vector<RasterPiece> run;
@@ -579,10 +691,27 @@ void export_layer_components(Ctx& cx, DrawingProgramLayerListItem& item, json& c
         runPixels = 0;
     };
 #endif
+    auto flushOthers = [&]() {
+        if (otherRun.empty()) return;
+        json baked = bake_layer(cx, item, otherRun, "b" + std::to_string(cx.nextId++));
+        if (!baked.is_null() && !baked.empty()) {
+            bakedHere += otherRun.size();
+            comps.push_back(std::move(baked));
+        } else {
+            // Too large to bake: fall back to exporting them as they are, unmasked.
+            for (auto* c : otherRun) {
+                json j = export_component(cx, *c);
+                if (!j.is_null() && !j.empty()) { if (!masks.empty()) notMaskedHere++; comps.push_back(std::move(j)); }
+            }
+        }
+        otherRun.clear();
+    };
     for (auto& ci : *item.get_layer().components) {
         auto& comp = ci.obj->get_comp();
+        if (comp.is_mask()) continue;      // shapes the layer; never ends a run
 #ifdef HVYM_HAS_LIBMYPAINT
         if (comp.get_type() == CanvasComponentType::MYPAINTLAYER) {
+            flushOthers();
             RasterPiece p;
             if (!composite_piece(static_cast<MyPaintLayerCanvasComponent&>(comp), p)) continue;
             const json xf = xf_to_json(ci.obj->coords, cx.ref);
@@ -611,22 +740,28 @@ void export_layer_components(Ctx& cx, DrawingProgramLayerListItem& item, json& c
         }
         flush();
 #endif
+        const auto t = comp.get_type();
+        if (t == CanvasComponentType::WAYPOINT || t == CanvasComponentType::ARMATURE) continue;
+        if (bakeOthers && !is_live_element(t)) { otherRun.push_back(&(*ci.obj)); continue; }
+        flushOthers();
         json c = export_component(cx, *ci.obj);
         if (!c.is_null() && !c.empty()) {
-            if (!masks.empty()) notMaskedHere++;
+            if (!masks.empty()) { notMaskedHere++; if (is_live_element(t)) liveHere++; }
             comps.push_back(std::move(c));
         }
     }
 #ifdef HVYM_HAS_LIBMYPAINT
     flush();
 #endif
+    flushOthers();
     if (!masks.empty()) {
         cx.st.maskedLayers++;
         cx.st.maskedPieces += maskedHere;
         cx.st.maskNotAppliedElements += notMaskedHere;
         if (notMaskedHere)
-            cx.st.notes.push_back("mask on layer \"" + item.get_name() + "\" was applied to its painted pieces but NOT to " +
-                                  std::to_string(notMaskedHere) + " other element(s) (strokes, images, rigs): not supported yet");
+            cx.st.notes.push_back("mask on layer \"" + item.get_name() + "\" was NOT applied to " + std::to_string(notMaskedHere) +
+                                  " element(s): " + std::to_string(liveHere) + " rig/particle element(s) that stay live, " +
+                                  std::to_string(notMaskedHere - liveHere) + " too large to turn into raster");
     }
 }
 
@@ -636,6 +771,10 @@ json export_item(Ctx& cx, DrawingProgramLayerListItem& item, bool animated = fal
     j["visible"] = item.get_visible();
     j["alpha"] = item.get_alpha();
     j["blend"] = static_cast<int>(item.get_blend_mode());
+    if (static_cast<int>(item.get_blend_mode()) != 3) {   // 3 = normal (SrcOver)
+        cx.st.blendIgnored++;
+        cx.st.notes.push_back("blend mode on \"" + item.get_name() + "\" is ignored on the web (drawn as normal)");
+    }
     j["kind"] = static_cast<int>(item.get_kind());
     if (item.is_flipbook_group()) {
         j["flipbook"] = json{{"fps", item.get_flipbook_fps()},
@@ -690,7 +829,8 @@ json export_item(Ctx& cx, DrawingProgramLayerListItem& item, bool animated = fal
 }  // namespace
 
 bool export_world(World& world, const std::filesystem::path& outDir,
-                  const std::function<void(const std::string&)>& log, bool mergeRasters) {
+                  const std::function<void(const std::string&)>& log, bool mergeRasters,
+                  const std::string& forceBakeLayer) {
     std::error_code ec;
     for (const char* sub : {"tiles", "mesh", "img", "skins", "fx"})
         std::filesystem::create_directories(outDir / sub, ec);
@@ -698,6 +838,7 @@ bool export_world(World& world, const std::filesystem::path& outDir,
 
     Ctx cx{world, Ref{}, outDir, Stats{}, 0, {}};
     cx.mergeRasters = mergeRasters;
+    cx.forceBakeLayer = forceBakeLayer;
     auto& wp = world.wpGraph;
     bool haveRef = false;
     if (wp.get_nodes()) {
@@ -730,6 +871,8 @@ bool export_world(World& world, const std::filesystem::path& outDir,
             json n;
             n["label"] = w.get_label();
             n["cam"] = xf_to_json(w.get_coords(), cx.ref);
+            cx.waypointCams.push_back(w.get_coords());
+            cx.waypointWindows.push_back(Vector2f{static_cast<float>(w.get_window_size().x()), static_cast<float>(w.get_window_size().y())});
             n["window"] = {w.get_window_size().x(), w.get_window_size().y()};
             n["transition"] = w.is_transition();
             n["stopTime"] = w.get_stop_time();
@@ -793,6 +936,9 @@ bool export_world(World& world, const std::filesystem::path& outDir,
     log("masks: " + std::to_string(s.maskedLayers) + " masked layer(s) baked into " + std::to_string(s.maskedPieces) +
         " painted piece(s); not applied to " + std::to_string(s.maskNotAppliedElements) + " other element(s); ignored in animated groups: " +
         std::to_string(s.masksIgnoredAnimated));
+    log("drawn to raster for masking: " + std::to_string(s.bakedElements) + " element(s) in " + std::to_string(s.bakedLayers) +
+        " raster(s); refused as too large: " + std::to_string(s.bakeRefused) +
+        "; blend modes ignored: " + std::to_string(s.blendIgnored));
     for (const std::string& n : s.notes) log("note: " + n);
     log("mesh: " + std::to_string(s.meshFiles) + " files, " + std::to_string(s.meshTris) + " triangles, " +
         mb(s.meshBytes) + " (from " + std::to_string(s.sourcePoints) + " source points = " +
