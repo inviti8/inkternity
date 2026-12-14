@@ -182,3 +182,16 @@ Checked: a 0.36 canvas loads, saves as 0.37 and loads again; the web dispatcher 
 injected rows on the pig rig (delayed arrival event, play once then idle, hold, clip-end
 event, leave event, delayed events dropped on leaving). Not checked: the app's menus and
 desktop playback, which need a person at the window.
+
+### Rig menu revision (2026-12-14, after zynx's first try)
+
+- The rig's events are grouped **per animation**, each a collapsible section: *Play it
+  when* (a tap on the rig, or an event; loop, or once then hold / back to idle) and *When
+  it finishes playing once, fire*. A separate *Rig tapped* section fires events for other
+  things to hear.
+- "This rig is tapped" is a built-in the listen rows can name (`EVENT_ID_TAPPED`), so a tap
+  can play a clip without an event in between.
+- "Clip ended" fire rows are stored per clip (`RigClipEnd`; clip "" = any). This is file
+  format INFPNT000039 / 0.38.0; 0.37.0 files load, with their rows as "any clip".
+- The section also shows in the layer properties when the layer holds exactly one rig, in
+  its own scrolling box (the layer panel has a fixed height).

@@ -37,6 +37,17 @@ struct RigListenRow {
     template <class Archive> void serialize(Archive& a) { a(eventId, clip, loop, holdLast); }
 };
 
+// A built-in event a rig's listen row can name: "this rig was tapped". It never
+// goes through the dispatcher and is not in the canvas's list.
+constexpr uint32_t EVENT_ID_TAPPED = 0xFFFFFFFFu;
+
+// "When clip C finishes a play-once run, fire these." clip "" = any clip.
+struct RigClipEnd {
+    std::string clip;
+    std::vector<EventFireRow> rows;
+    template <class Archive> void serialize(Archive& a) { a(clip, rows); }
+};
+
 // The canvas's list of events.
 class CanvasEvents {
 public:

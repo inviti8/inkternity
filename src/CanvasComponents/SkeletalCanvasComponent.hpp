@@ -68,12 +68,13 @@ public:
         // EVENTS.md (added INFPNT000038). `clip` above is the idle clip.
         std::vector<RigListenRow> listenRows;            // when event X: play clip C
         std::vector<EventFireRow> fireOnTap;             // fired when a reader taps the rig
-        std::vector<EventFireRow> fireOnEnd;             // fired when a play-once clip finishes
+        std::vector<RigClipEnd>   clipEnds;              // per clip: fired when it finishes a play-once run
     } d;
 
     // EVENTS.md — an event arrived. If a listen row names it, that row's clip
     // replaces whatever is playing (cut over) at the next update().
     void on_event(uint32_t eventId);
+    bool listens_to(uint32_t eventId) const;
 
     // Request a one-shot play (reader-mode tap on an ON_TOUCH rig). Picked up next
     // update(). Mirrors ParticleCanvasComponent::trigger_touch().
@@ -117,6 +118,7 @@ private:
     std::optional<RigListenRow> pendingEventPlay;   // an on_event() awaiting the next update()
     bool eventDriven = false;    // an event's clip is in charge (looping, playing once, or held)
     bool oneShotRunning = false; // a play-once clip (tap or event) is running; its end fires fireOnEnd
+    std::string oneShotClip;     // which clip that is
     bool oneShotHold = false;    // when that clip ends: hold the last frame instead of returning to idle
     void ensure_rig(class ResourceManager& rMan) const;
     // The rig's drawn bounds in local space, grown monotonically as it animates so

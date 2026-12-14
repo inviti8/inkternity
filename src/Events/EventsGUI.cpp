@@ -13,6 +13,7 @@
 #include "../GUIStuff/ElementHelpers/TextBoxHelpers.hpp"
 #include "../GUIStuff/ElementHelpers/TextLabelHelpers.hpp"
 #include <Helpers/Logger.hpp>
+#include <map>
 
 namespace EventsGUI {
 using namespace GUIStuff;
@@ -53,7 +54,8 @@ Usage usage_of(World& world, uint32_t eventId) {
     auto count = [&](const std::vector<EventFireRow>& rows) { for (auto& r : rows) if (r.eventId == eventId) ++u.firedBy; };
     for_each_waypoint(world, [&](Waypoint& w) { count(w.get_on_arrive()); count(w.get_on_leave()); });
     for_each_rig(world, [&](SkeletalCanvasComponent& sc) {
-        count(sc.d.fireOnTap); count(sc.d.fireOnEnd);
+        count(sc.d.fireOnTap);
+        for (auto& ce : sc.d.clipEnds) count(ce.rows);
         for (auto& r : sc.d.listenRows) if (r.eventId == eventId) ++u.heardBy;
     });
     return u;
@@ -107,76 +109,109 @@ void fire_rows(GUIManager& gui, World& world, const char* id, std::string_view t
     });
 }
 
-void rig_listen_rows(GUIManager& gui, World& world, std::vector<RigListenRow>* rows,
-                     const std::vector<std::string>& clips, const std::function<void()>& onChange) {
-    std::vector<std::string> names;
-    std::vector<uint32_t> ids;
-    event_choices(world, names, ids);
-    // Clip choices: the idle clip, then each of the rig's clips.
-    std::vector<std::string> clipNames{"(idle clip)"};
-    clipNames.insert(clipNames.end(), clips.begin(), clips.end());
+namespace {
+// Which sections of the rig menu are open (menu state only, per section title).
+std::map<std::string, bool> g_sectionOpen;
+
+void collapsing(GUIManager& gui, const char* id, const std::string& key, const std::string& title, bool openByDefault, const std::function<void()>& body) {
+    auto [it, fresh] = g_sectionOpen.try_emplace(key, openByDefault);
+    bool* open = &it->second;
+    text_button_with_icon(gui, id, *open ? "data/icons/droparrow.svg" : "data/icons/droparrowclose.svg", title, {
+        .drawType = SelectableButton::DrawType::TRANSPARENT_ALL,
+        .wide = true,
+        .centered = false,
+        .onClick = [open, &gui] { *open = !*open; gui.set_to_layout(); }
+    });
+    if (*open) body();
+}
+}  // namespace
+
+void rig_events(GUIManager& gui, World& world, SkeletalCanvasComponent& sk, const std::function<void()>& onChange) {
+    const std::vector<std::string> clips = sk.clip_names();
+    if (clips.empty()) {
+        text_label_light(gui, "Bring the rig into view to list its animations.");
+        return;
+    }
+    const std::string idle = sk.active_clip();
+    auto* listen = &sk.d.listenRows;
+
+    // What can start a clip: a tap on this rig, or any of the canvas's events.
+    std::vector<std::string> names{"(none)", "This rig is tapped"};
+    std::vector<uint32_t> ids{0, EVENT_ID_TAPPED};
+    for (const CanvasEvent& e : world.events.list) { names.push_back(e.name.empty() ? "(unnamed)" : e.name); ids.push_back(e.id); }
+
     World* w = &world;
     auto changed = [w, onChange, &gui] { w->set_has_unsaved_local_changes(true); if (onChange) onChange(); gui.set_to_layout(); };
 
-    gui.new_id("rig listen rows", [&] {
-        text_label(gui, "When an event arrives, play:");
-        for (size_t i = 0; i < rows->size(); ++i) {
-            gui.new_id(i, [&] {
-                RigListenRow& row = (*rows)[i];
-                row.uiIndex = index_of(ids, row.eventId);
-                row.uiClip = 0;
-                for (uint32_t c = 0; c < clips.size(); ++c) if (clips[c] == row.clip) row.uiClip = c + 1;
-                left_to_right_line_layout(gui, [&] {
-                    gui.element<DropDown<uint32_t>>("event", &row.uiIndex, names, DropdownOptions{
-                        .onClick = [rows, i, ids, changed] {
-                            if (i < rows->size() && (*rows)[i].uiIndex < ids.size()) (*rows)[i].eventId = ids[(*rows)[i].uiIndex];
-                            changed();
-                        }
-                    });
-                    text_button(gui, "remove", "Remove", {
-                        .onClick = [rows, i, changed] { if (i < rows->size()) rows->erase(rows->begin() + static_cast<std::ptrdiff_t>(i)); changed(); }
-                    });
-                });
-                // The clip list is only known once the rig has been drawn.
-                if (!clips.empty() || row.clip.empty()) {
+    // One "when it finishes" list per clip. Made before any pointer into the
+    // vector is handed to the menus below.
+    for (const std::string& clip : clips)
+        if (std::none_of(sk.d.clipEnds.begin(), sk.d.clipEnds.end(), [&](const RigClipEnd& ce) { return ce.clip == clip; }))
+            sk.d.clipEnds.push_back(RigClipEnd{clip, {}});
+
+    gui.new_id("rig events", [&] {
+        for (size_t ci = 0; ci < clips.size(); ++ci) {
+            const std::string clip = clips[ci];
+            const bool isIdle = clip == idle;
+            // Rows that play this clip ("" in a row means the idle clip).
+            std::vector<size_t> mine;
+            for (size_t i = 0; i < listen->size(); ++i)
+                if ((*listen)[i].clip == clip || ((*listen)[i].clip.empty() && isIdle)) mine.push_back(i);
+            RigClipEnd* ends = nullptr;
+            for (RigClipEnd& ce : sk.d.clipEnds) if (ce.clip == clip) ends = &ce;
+            const size_t used = mine.size() + (ends ? ends->rows.size() : 0);
+
+            gui.new_id(ci, [&] {
+                collapsing(gui, "clip section", "clip:" + clip,
+                           "Animation: " + clip + (isIdle ? " (idle)" : "") + (used ? "  [" + std::to_string(used) + "]" : ""),
+                           used > 0, [&] {
+                    text_label(gui, "Play it when:");
+                    for (size_t k = 0; k < mine.size(); ++k) {
+                        const size_t i = mine[k];
+                        gui.new_id(k, [&] {
+                            RigListenRow& row = (*listen)[i];
+                            row.uiIndex = index_of(ids, row.eventId);
+                            left_to_right_line_layout(gui, [&] {
+                                gui.element<DropDown<uint32_t>>("event", &row.uiIndex, names, DropdownOptions{
+                                    .onClick = [listen, i, ids, changed] {
+                                        if (i < listen->size() && (*listen)[i].uiIndex < ids.size()) (*listen)[i].eventId = ids[(*listen)[i].uiIndex];
+                                        changed();
+                                    }
+                                });
+                                text_button(gui, "remove", "Remove", {
+                                    .onClick = [listen, i, changed] { if (i < listen->size()) listen->erase(listen->begin() + static_cast<std::ptrdiff_t>(i)); changed(); }
+                                });
+                            });
+                            checkbox_boolean_field(gui, "loop", "Loop", &row.loop, changed);
+                            if (!row.loop)
+                                checkbox_boolean_field(gui, "hold", "Then hold the last frame (else back to idle)", &row.holdLast, changed);
+                        });
+                    }
                     left_to_right_line_layout(gui, [&] {
-                        text_label(gui, "Clip");
-                        gui.element<DropDown<uint32_t>>("clip", &row.uiClip, clipNames, DropdownOptions{
-                            .onClick = [rows, i, clips, changed] {
-                                if (i < rows->size()) {
-                                    const uint32_t c = (*rows)[i].uiClip;
-                                    (*rows)[i].clip = (c >= 1 && c - 1 < clips.size()) ? clips[c - 1] : std::string();
-                                }
-                                changed();
+                        text_button(gui, "add tap", "Add: tapped", {
+                            .onClick = [listen, clip, changed] { RigListenRow r; r.eventId = EVENT_ID_TAPPED; r.clip = clip; listen->push_back(r); changed(); }
+                        });
+                        text_button(gui, "add event", "Add: event", {
+                            .onClick = [listen, clip, w, changed] {
+                                if (w->events.list.empty()) w->events.add(w->events.fresh_name());
+                                RigListenRow r; r.eventId = w->events.list.front().id; r.clip = clip;
+                                listen->push_back(r); changed();
+                            }
+                        });
+                        text_button(gui, "add new", "Add: new event", {
+                            .onClick = [listen, clip, w, changed] {
+                                RigListenRow r; r.eventId = w->events.add(w->events.fresh_name()); r.clip = clip;
+                                listen->push_back(r); changed();
                             }
                         });
                     });
-                } else {
-                    text_label_light(gui, "Clip: " + row.clip);
-                }
-                checkbox_boolean_field(gui, "loop", "Loop", &row.loop, changed);
-                if (!row.loop)
-                    checkbox_boolean_field(gui, "hold", "Hold the last frame (else back to idle)", &row.holdLast, changed);
+                    if (ends) fire_rows(gui, world, "ends", "When it finishes playing once, fire:", &ends->rows, onChange);
+                });
             });
         }
-        left_to_right_line_layout(gui, [&] {
-            text_button(gui, "add", "Add", {
-                .onClick = [rows, w, changed] {
-                    if (w->events.list.empty()) w->events.add(w->events.fresh_name());
-                    RigListenRow r;
-                    r.eventId = w->events.list.front().id;
-                    rows->push_back(r);
-                    changed();
-                }
-            });
-            text_button(gui, "add new", "Add with a new event", {
-                .onClick = [rows, w, changed] {
-                    RigListenRow r;
-                    r.eventId = w->events.add(w->events.fresh_name());
-                    rows->push_back(r);
-                    changed();
-                }
-            });
+        collapsing(gui, "tap section", "rig tap", "Rig tapped" + (sk.d.fireOnTap.empty() ? std::string() : "  [" + std::to_string(sk.d.fireOnTap.size()) + "]"),
+                   !sk.d.fireOnTap.empty(), [&] {
+            fire_rows(gui, world, "rig tap rows", "When the rig is tapped, fire:", &sk.d.fireOnTap, onChange);
         });
     });
 }
@@ -206,7 +241,8 @@ void events_panel(GUIManager& gui, World& world) {
                             auto strip = [eventId](std::vector<EventFireRow>& rows) { std::erase_if(rows, [eventId](const EventFireRow& r) { return r.eventId == eventId; }); };
                             for_each_waypoint(*w, [&](Waypoint& wp) { strip(wp.mutable_on_arrive()); strip(wp.mutable_on_leave()); });
                             for_each_rig(*w, [&](SkeletalCanvasComponent& sc) {
-                                strip(sc.d.fireOnTap); strip(sc.d.fireOnEnd);
+                                strip(sc.d.fireOnTap);
+                                for (auto& ce : sc.d.clipEnds) strip(ce.rows);
                                 std::erase_if(sc.d.listenRows, [eventId](const RigListenRow& r) { return r.eventId == eventId; });
                             });
                             w->events.remove(eventId);

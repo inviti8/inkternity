@@ -5,6 +5,9 @@
 #include "../RasterFlatten.hpp"
 #include "../Tools/MotionPathTool.hpp"
 #include "MotionPath.hpp"
+#include "../../Events/EventsGUI.hpp"
+#include "../../CanvasComponents/SkeletalCanvasComponent.hpp"
+#include "../../GUIStuff/ElementHelpers/RadioButtonHelpers.hpp"
 #include <memory>
 #include "../../World.hpp"
 #include "../../MainProgram.hpp"
@@ -22,6 +25,7 @@
 #include "../../GUIStuff/ElementHelpers/CheckBoxHelpers.hpp"
 #include "../../GUIStuff/Elements/SVGIcon.hpp"
 #include "../../GUIStuff/Elements/DropDown.hpp"
+#include "../../GUIStuff/Elements/ScrollArea.hpp"
 
 // PHASE10 Feature B — folder-mode dropdown (0 Normal / 1 Parallax / 2 Flip-Book;
 // mutually exclusive, since parallax draws all children as depth planes at once
@@ -889,6 +893,69 @@ void DrawingProgramLayerManagerGUI::setup_list_gui() {
                     else
                         text_label(gui, "Depth has no effect until this layer's\nfolder is a Parallax Scene.");
                 }
+            }
+            // EVENTS.md §7 — an imported rig sits on its own layer, so its idle clip
+            // and event rows are offered here too (as well as on the rig itself when
+            // it is selected on the canvas).
+            if(!editingLayerLock->is_folder()) {
+                CanvasComponentContainer::ObjInfo* rigInfo = nullptr;
+                int rigCount = 0;
+                if(auto& comps = editingLayerLock->get_layer().components) {
+                    for(auto it = comps->begin(); it != comps->end(); ++it) {
+                        if(it->obj->get_comp().get_type() != CanvasComponentType::SKELETAL) continue;
+                        ++rigCount;
+                        rigInfo = &(*it);
+                    }
+                }
+                if(rigCount == 1) {
+                    collapsing_section("section rig", "Rig and Events", sectionRigOpen, [&] {
+                        auto& sk = static_cast<SkeletalCanvasComponent&>(rigInfo->obj->get_comp());
+                        DrawingProgram* dp = &layerMan.drawP;
+                        auto rigChanged = [dp, rigInfo] {
+                            rigInfo->obj->commit_update(*dp);
+                            rigInfo->obj->send_comp_update(*dp, false);
+                        };
+                        // The rest of this panel has a fixed height, so the rig's
+                        // menus get their own scrolling box.
+                        CLAY_AUTO_ID({
+                            .layout = {
+                                .sizing = {.width = CLAY_SIZING_GROW(0), .height = CLAY_SIZING_FIT(0, 420)},
+                                .layoutDirection = CLAY_TOP_TO_BOTTOM
+                            }
+                        }) {
+                            gui.clipping_element<ScrollArea>("rig events scroll", ScrollArea::Options{
+                                .scrollVertical = true,
+                                .clipVertical = true,
+                                .scrollbarY = ScrollArea::ScrollbarType::NORMAL,
+                                .innerContent = [&](const ScrollArea::InnerContentParameters&) {
+                                    CLAY_AUTO_ID({
+                                        .layout = {
+                                            .sizing = {.width = CLAY_SIZING_GROW(0), .height = CLAY_SIZING_FIT(0)},
+                                            .childGap = gui.io.theme->childGap1,
+                                            .layoutDirection = CLAY_TOP_TO_BOTTOM
+                                        }
+                                    }) {
+                                        const auto clips = sk.clip_names();
+                                        if(clips.size() > 1) {
+                                            text_label(gui, "Idle animation:");
+                                            for(size_t i = 0; i < clips.size(); i++) {
+                                                gui.new_id(i, [&] {
+                                                    const std::string clipName = clips[i];
+                                                    radio_button_field(gui, "clip", clipName,
+                                                        [&sk, clipName]() { return sk.active_clip() == clipName; },
+                                                        [&sk, clipName, rigChanged]() { sk.set_clip(clipName); rigChanged(); });
+                                                });
+                                            }
+                                        }
+                                        EventsGUI::rig_events(gui, world, sk, rigChanged);
+                                    }
+                                }
+                            });
+                        }
+                    });
+                }
+                else if(rigCount > 1)
+                    text_label_light(gui, "This layer holds several rigs. Select one on the canvas to set its events.");
             }
             // PHASE4 Part C (§11): lossless merge into the layer below.
             // Shown for plain DEFAULT layers only (named layers respawn

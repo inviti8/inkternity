@@ -854,7 +854,13 @@ json export_component(Ctx& cx, CanvasComponentContainer& cont) {
                 return rows;
             };
             if (!sk.d.fireOnTap.empty()) j["fireTap"] = fire_rows(sk.d.fireOnTap);
-            if (!sk.d.fireOnEnd.empty()) j["fireEnd"] = fire_rows(sk.d.fireOnEnd);
+            // Per clip ("" = any clip): fired when it finishes a play-once run.
+            json ends = json::object();
+            for (const auto& ce : sk.d.clipEnds) {
+                json rows = fire_rows(ce.rows);
+                if (!rows.empty()) ends[ce.clip] = rows;
+            }
+            if (!ends.empty()) j["fireEnd"] = ends;
             break;
         }
         case CanvasComponentType::PARTICLE: {

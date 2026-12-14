@@ -1171,9 +1171,11 @@ void DrawingProgram::trigger_touch_skeletal(Vector2f camPos) {
         SkeletalCanvasComponent& sc = static_cast<SkeletalCanvasComponent&>(comp);
         // EVENTS.md: a tap fires the rig's "when tapped" rows whatever its play
         // mode; the ON_TOUCH play stays as it was and is independent of them.
-        if (sc.d.playMode != SKELETAL_PLAY_ON_TOUCH && sc.d.fireOnTap.empty()) continue;
+        const bool tapPlays = sc.listens_to(EVENT_ID_TAPPED);   // a clip set to play "when tapped"
+        if (sc.d.playMode != SKELETAL_PLAY_ON_TOUCH && sc.d.fireOnTap.empty() && !tapPlays) continue;
         if (!info->obj->collides_with_world_coords(world.drawData.cam.c, cCWorld)) continue;
         if (sc.d.playMode == SKELETAL_PLAY_ON_TOUCH) sc.trigger_touch();
+        if (tapPlays) sc.on_event(EVENT_ID_TAPPED);
         world.readerMode.fire_rows(sc.d.fireOnTap);
     }
 #else

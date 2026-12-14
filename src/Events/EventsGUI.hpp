@@ -7,6 +7,7 @@
 #include <vector>
 
 class World;
+class SkeletalCanvasComponent;
 namespace GUIStuff { class GUIManager; }
 
 namespace EventsGUI {
@@ -16,9 +17,10 @@ namespace EventsGUI {
 void fire_rows(GUIStuff::GUIManager& gui, World& world, const char* id, std::string_view title,
                std::vector<EventFireRow>* rows, const std::function<void()>& onChange);
 
-// A rig's "when event E, play clip C" rows. `clips` are the rig's animation names.
-void rig_listen_rows(GUIStuff::GUIManager& gui, World& world, std::vector<RigListenRow>* rows,
-                     const std::vector<std::string>& clips, const std::function<void()>& onChange);
+// A rig's events, one collapsible section per animation: what makes it play (a tap
+// on the rig, or an event), and what it fires when it finishes a play-once run; then
+// what a tap on the rig fires for other things to hear.
+void rig_events(GUIStuff::GUIManager& gui, World& world, SkeletalCanvasComponent& rig, const std::function<void()>& onChange);
 
 // The Events panel's content: the list, with rename, description, usage, test, delete.
 void events_panel(GUIStuff::GUIManager& gui, World& world);

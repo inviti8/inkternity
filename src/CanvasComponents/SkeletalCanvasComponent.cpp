@@ -28,15 +28,15 @@ CanvasComponentType SkeletalCanvasComponent::get_type() const {
 // running binary, so the new playMode field is written unconditionally.
 void SkeletalCanvasComponent::save(cereal::PortableBinaryOutputArchive& a) const {
     a(d.skeletonResId, d.atlasJsonResId, d.atlasPngResId, d.pos, d.scale, d.clip, d.playing, d.halfExtent, d.playMode);
-    a(d.listenRows, d.fireOnTap, d.fireOnEnd);   // EVENTS.md
+    a(d.listenRows, d.fireOnTap, d.clipEnds);   // EVENTS.md
 }
 void SkeletalCanvasComponent::load(cereal::PortableBinaryInputArchive& a) {
     a(d.skeletonResId, d.atlasJsonResId, d.atlasPngResId, d.pos, d.scale, d.clip, d.playing, d.halfExtent, d.playMode);
-    a(d.listenRows, d.fireOnTap, d.fireOnEnd);   // EVENTS.md
+    a(d.listenRows, d.fireOnTap, d.clipEnds);   // EVENTS.md
 }
 void SkeletalCanvasComponent::save_file(cereal::PortableBinaryOutputArchive& a) const {
     a(d.skeletonResId, d.atlasJsonResId, d.atlasPngResId, d.pos, d.scale, d.clip, d.playing, d.halfExtent, d.playMode);
-    a(d.listenRows, d.fireOnTap, d.fireOnEnd);   // EVENTS.md
+    a(d.listenRows, d.fireOnTap, d.clipEnds);   // EVENTS.md
 }
 void SkeletalCanvasComponent::load_file(cereal::PortableBinaryInputArchive& a, VersionNumber version) {
     a(d.skeletonResId, d.atlasJsonResId, d.atlasPngResId, d.pos, d.scale, d.clip, d.playing, d.halfExtent);
@@ -46,8 +46,15 @@ void SkeletalCanvasComponent::load_file(cereal::PortableBinaryInputArchive& a, V
     else
         d.playMode = SKELETAL_PLAY_AUTO;
     // EVENTS.md rows added in INFPNT000038 (0.37.0).
-    if (version >= VersionNumber(0, 37, 0))
-        a(d.listenRows, d.fireOnTap, d.fireOnEnd);
+    // 0.38.0: the "clip ended" rows became per clip.
+    if (version >= VersionNumber(0, 38, 0))
+        a(d.listenRows, d.fireOnTap, d.clipEnds);
+    else if (version >= VersionNumber(0, 37, 0)) {
+        std::vector<EventFireRow> anyClip;
+        a(d.listenRows, d.fireOnTap, anyClip);
+        d.clipEnds.clear();
+        if (!anyClip.empty()) d.clipEnds.push_back(RigClipEnd{std::string(), anyClip});
+    }
 }
 
 std::unique_ptr<CanvasComponent> SkeletalCanvasComponent::get_data_copy() const {
@@ -116,7 +123,7 @@ void SkeletalCanvasComponent::update(DrawingProgram& drawP) {
     if (pendingTouch) {
         if (!activeClip.empty()) {
             rig->play(activeClip, 1);
-            eventDriven = false; oneShotRunning = true;
+            eventDriven = false; oneShotRunning = true; oneShotClip = activeClip;
             oneShotHold = (d.playMode != SKELETAL_PLAY_AUTO);   // as before: a touch rig rests on the last frame
         }
         pendingTouch = false;
@@ -131,6 +138,7 @@ void SkeletalCanvasComponent::update(DrawingProgram& drawP) {
             rig->play(clip, row.loop ? 0 : 1);
             eventDriven = true;
             oneShotRunning = !row.loop;
+            oneShotClip = clip;
             oneShotHold = row.holdLast;
         }
     }
@@ -173,8 +181,9 @@ void SkeletalCanvasComponent::update(DrawingProgram& drawP) {
         }
         // One more redraw so the final pose (or the first idle frame) is what stays on screen.
         drawP.invalidate_cache_at_component(&(*compContainer->objInfo));
-        if (!d.fireOnEnd.empty() && drawP.world.readerMode.is_active())
-            drawP.world.readerMode.fire_rows(d.fireOnEnd, 1);
+        if (drawP.world.readerMode.is_active())
+            for (const RigClipEnd& ce : d.clipEnds)
+                if (ce.clip.empty() || ce.clip == oneShotClip) drawP.world.readerMode.fire_rows(ce.rows, 1);
     }
 #endif
 }
@@ -186,6 +195,11 @@ void SkeletalCanvasComponent::on_event(uint32_t eventId) {
 #else
     (void)eventId;
 #endif
+}
+
+bool SkeletalCanvasComponent::listens_to(uint32_t eventId) const {
+    for (const RigListenRow& row : d.listenRows) if (row.eventId == eventId) return true;
+    return false;
 }
 
 void SkeletalCanvasComponent::trigger_touch() {

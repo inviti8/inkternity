@@ -88,6 +88,7 @@ class DrawingProgramLayerManagerGUI {
         // session (shared across groups of the same mode).
         bool sectionFlipbookOpen = false;
         bool sectionAnimFxOpen = false;
+        bool sectionRigOpen = true;
         bool sectionParallaxOpen = false;
 
         std::set<GUIStuff::TreeListingObjIndexList> selectedLayerIndices;

@@ -234,14 +234,14 @@ function tickRuntime(dt) {
     if (!r || r.state !== 'ready') continue;
     if (c.t === 'rig') {
       if (c.touch) {
-        if (r.clip >= 0) { RT._rig_play(r.id, r.clip, 1); r.ev = false; r.oneShot = true; r.hold = c.playMode !== 0; }
+        if (r.clip >= 0) { RT._rig_play(r.id, r.clip, 1); r.ev = false; r.oneShot = true; r.oneClip = r.names[r.clip]; r.hold = c.playMode !== 0; }
         c.touch = false;
       }
       // An event's clip cuts over whatever is playing (EVENTS.md).
       if (c.evPlay) {
         const row = c.evPlay; c.evPlay = null;
         const ci = row.clip ? r.names.indexOf(row.clip) : r.clip;
-        if (ci >= 0) { RT._rig_play(r.id, ci, row.loop ? 0 : 1); r.ev = true; r.oneShot = !row.loop; r.hold = !!row.hold; }
+        if (ci >= 0) { RT._rig_play(r.id, ci, row.loop ? 0 : 1); r.ev = true; r.oneShot = !row.loop; r.oneClip = r.names[ci]; r.hold = !!row.hold; }
       }
       const advancing = (r.ev || r.oneShot) ? !!RT._rig_is_playing(r.id)
                       : c.playMode === 0 ? c.playing !== false : RT._rig_is_playing(r.id);
@@ -249,7 +249,7 @@ function tickRuntime(dt) {
       if (r.oneShot && !RT._rig_is_playing(r.id)) {            // a play-once clip has just finished
         r.oneShot = false;
         if (!r.hold) { r.ev = false; if (c.playMode === 0 && r.clip >= 0) RT._rig_play(r.id, r.clip, 0); }
-        if (c.fireEnd) fireRows(c.fireEnd, 1);
+        if (c.fireEnd) { fireRows(c.fireEnd[r.oneClip], 1); fireRows(c.fireEnd[''], 1); }   // per clip; '' = any clip
       }
       r.seen = false;
     } else {
@@ -362,7 +362,7 @@ function drawFxRun(a, b) {
 }
 // ---------- events (EVENTS.md): the same rules as the app's dispatcher ----------
 // Rows are [eventId, delaySeconds]. Rigs listen; waypoints, taps and clip ends fire.
-const MAX_EVENT_CHAIN = 32;
+const MAX_EVENT_CHAIN = 32, EVENT_TAPPED = 4294967295;
 let pendingEvents = [], arrivedAt = -1;
 function fireRows(rows, depth) { if (rows) for (const [id, delay] of rows) fireEvent(id, delay, depth); }
 function fireEvent(id, delay, depth) {
@@ -403,10 +403,12 @@ function tapAt(px, py) {
     // A tap fires a rig's "when tapped" events whatever its play mode; the
     // on-touch play is separate and unchanged.
     const fires = c.t === 'rig' && c.fireTap;
-    if ((c.playMode !== 1 && !fires) || !c.rt || c.rt.state !== 'ready') continue;
+    const tapRow = c.t === 'rig' && c.listen && c.listen.find(r => r.e === EVENT_TAPPED);   // a clip set to play "when tapped"
+    if ((c.playMode !== 1 && !fires && !tapRow) || !c.rt || c.rt.state !== 'ready') continue;
     const b = screenBounds(xform(c.xf, it.parallax ? parallaxCam(it.parallax) : cam), it.lb);
     if (px >= b[0] && px <= b[2] && py >= b[1] && py <= b[3]) {
       if (c.playMode === 1) c.touch = true;
+      if (tapRow) c.evPlay = tapRow;
       if (fires) fireRows(c.fireTap, 0);
       return true;
     }

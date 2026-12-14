@@ -118,9 +118,7 @@ bool DrawingProgramSelection::render_single_skeletal_settings(Toolbar& t) {
                 info->obj->commit_update_dont_invalidate_cache(drawP);
                 info->obj->send_comp_update(drawP, false);
             };
-            EventsGUI::rig_listen_rows(gui, drawP.world, &sk.d.listenRows, clips, rigChanged);
-            EventsGUI::fire_rows(gui, drawP.world, "rig tap", "When tapped, fire:", &sk.d.fireOnTap, rigChanged);
-            EventsGUI::fire_rows(gui, drawP.world, "rig end", "When a play-once clip ends, fire:", &sk.d.fireOnEnd, rigChanged);
+            EventsGUI::rig_events(gui, drawP.world, sk, rigChanged);
         }
         // Re-skin: swap the rig's texture atlas (pick the new "…_tex.json"; its
         // "…_tex.png" sibling is loaded too), keeping the skeleton + animations. The
