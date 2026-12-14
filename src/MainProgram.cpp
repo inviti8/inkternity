@@ -320,6 +320,7 @@ void MainProgram::switch_to_tab(size_t wIndex) {
     // clip before swapping so the previous canvas's track doesn't
     // bleed into the next tab.
     audioEngine.stop_current();
+    audioEngine.stop_over();
     world = worlds[wIndex];
     worldIndex = wIndex;
 }

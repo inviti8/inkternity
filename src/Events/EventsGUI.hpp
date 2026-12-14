@@ -1,5 +1,6 @@
 #pragma once
 // docs/design/EVENTS.md §8 — the menus that wire events together.
+#include <filesystem>
 #include "CanvasEvents.hpp"
 #include <functional>
 #include <string>
@@ -32,7 +33,9 @@ void particle_events(GUIStuff::GUIManager& gui, World& world, ParticleCanvasComp
 void rig_events(GUIStuff::GUIManager& gui, World& world, SkeletalCanvasComponent& rig, const std::function<void()>& onChange);
 
 // The Events panel's content: the list, with rename, description, usage, test, delete.
-void events_panel(GUIStuff::GUIManager& gui, World& world);
+// `pickSound` opens a file picker for an mp3 and hands the chosen path back.
+using PickSound = std::function<void(std::function<void(const std::filesystem::path&)>)>;
+void events_panel(GUIStuff::GUIManager& gui, World& world, const PickSound& pickSound);
 
 // How many fire rows and listen rows across the canvas use this event.
 struct Usage { int firedBy = 0; int heardBy = 0; };

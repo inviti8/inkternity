@@ -214,4 +214,23 @@ Checked: 0.36 and 0.38 files load and save as 0.39; in the web player with injec
 effects stop and start, a flip-book is set playing, and an event navigates with history so
 back returns. Not checked: the app's menus and desktop behaviour.
 
-Still not built: audio as an event action; the tree-view link for event jumps; live sync.
+Still not built: the tree-view link for event jumps; live sync.
+
+### Sound on an event (2026-12-14) — file format INFPNT000041 / 0.40.0
+
+The sound belongs to the event, set in File > Events: attach an mp3, "Loop, as the
+background sound", and "Stops the background sound". Whatever fires the event plays it.
+
+- Not looping: plays once *over* the current sound (`AudioEngine::play_over`, up to 8 at a
+  time). Looping: replaces the background sound, until the next arrival applies the
+  waypoint audio rule again.
+- Stored as `CanvasEvent::audioId` in a block after the event list
+  (`CanvasEvents::save_sounds`). Shares the 30 MB canvas audio budget.
+- `ResourceManager::save_file` now keeps resources that only a waypoint or an event refers
+  to; before, it kept only what layers used.
+- Web: `scene.events[].audio / audioLoops / stopAudio`; the player does the same.
+- Test aid: `--recover-canvas <in> <out> event-sound=<mp3>` adds an event with that sound.
+
+Checked: a sound added that way survives save and reload and is exported; in the web
+player it plays over, becomes the background when looping, and "stop" clears the
+background. Not checked: the menu, and how it sounds on the desktop.

@@ -21,7 +21,51 @@ AudioEngine::AudioEngine() {
     engineReady_ = true;
 }
 
+void AudioEngine::release(Voice& v) {
+    // Same order as stop_current: sound, then decoder, then bytes.
+    if (v.sound)   { ma_sound_uninit(v.sound.get()); v.sound.reset(); }
+    if (v.decoder) { ma_decoder_uninit(v.decoder.get()); v.decoder.reset(); }
+    v.bytes.reset();
+}
+
+void AudioEngine::stop_over() {
+    for (Voice& v : over_) release(v);
+    over_.clear();
+}
+
+void AudioEngine::play_over(NetworkingObjects::NetObjID resourceId, World& world) {
+    if (!engineReady_ || resourceId == NetworkingObjects::NetObjID{}) return;
+    auto resourceRef = world.netObjMan.get_obj_temporary_ref_from_id<ResourceData>(resourceId);
+    if (!resourceRef || !resourceRef->data || resourceRef->data->empty()) return;
+    // Drop the voices that have finished, and the oldest when full.
+    for (auto it = over_.begin(); it != over_.end();) {
+        if (ma_sound_at_end(it->sound.get())) { release(*it); it = over_.erase(it); }
+        else ++it;
+    }
+    if (over_.size() >= MAX_OVER) { release(over_.front()); over_.erase(over_.begin()); }
+
+    Voice v;
+    v.bytes = resourceRef->data;
+    v.decoder = std::make_unique<ma_decoder>();
+    if (ma_decoder_init_memory(v.bytes->data(), v.bytes->size(), nullptr, v.decoder.get()) != MA_SUCCESS) {
+        Logger::get().log("WORLDFATAL", "[AudioEngine] could not read the event sound; not played.");
+        return;
+    }
+    v.sound = std::make_unique<ma_sound>();
+    if (ma_sound_init_from_data_source(&engine_, v.decoder.get(), 0, nullptr, v.sound.get()) != MA_SUCCESS) {
+        ma_decoder_uninit(v.decoder.get());
+        return;
+    }
+    if (ma_sound_start(v.sound.get()) != MA_SUCCESS) {
+        ma_sound_uninit(v.sound.get());
+        ma_decoder_uninit(v.decoder.get());
+        return;
+    }
+    over_.push_back(std::move(v));
+}
+
 AudioEngine::~AudioEngine() {
+    stop_over();
     stop_current();
     if (engineReady_) {
         ma_engine_uninit(&engine_);

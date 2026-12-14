@@ -6,6 +6,7 @@
 
 #include <cereal/types/string.hpp>
 #include <cereal/types/vector.hpp>
+#include <Helpers/NetworkingObjects/NetObjID.hpp>
 #include <algorithm>
 #include <cstdint>
 #include <string>
@@ -15,6 +16,15 @@ struct CanvasEvent {
     uint32_t id = 0;
     std::string name;
     std::string description;
+    // A sound the event plays whenever it fires (0.40.0; saved by
+    // CanvasEvents::save_sounds, not by serialize, so older files stay readable).
+    // audioId: the mp3's ResourceData, or {} for none. Without audioLoops the sound
+    // plays once over whatever is playing; with it, it becomes the background
+    // sound. stopAudio silences the background sound (before any sound starts).
+    NetworkingObjects::NetObjID audioId{};
+    bool audioLoops = false;
+    bool stopAudio = false;
+    bool has_audio() const { return !(audioId == NetworkingObjects::NetObjID{}); }
     template <class Archive> void serialize(Archive& a) { a(id, name, description); }
 };
 
@@ -80,4 +90,21 @@ public:
     void clear() { list.clear(); nextId = 1; }
 
     template <class Archive> void serialize(Archive& a) { a(list, nextId); }
+
+    // The sounds, as a block of their own after the list (0.40.0).
+    template <class Archive> void save_sounds(Archive& a) const {
+        uint32_t n = 0;
+        for (const auto& e : list) if (e.has_audio() || e.stopAudio) ++n;
+        a(n);
+        for (const auto& e : list) if (e.has_audio() || e.stopAudio) a(e.id, e.audioId, e.audioLoops, e.stopAudio);
+    }
+    template <class Archive> void load_sounds(Archive& a) {
+        uint32_t n = 0;
+        a(n);
+        for (uint32_t i = 0; i < n; ++i) {
+            uint32_t id = 0; NetworkingObjects::NetObjID audioId{}; bool loops = false, stop = false;
+            a(id, audioId, loops, stop);
+            if (CanvasEvent* e = find(id)) { e->audioId = audioId; e->audioLoops = loops; e->stopAudio = stop; }
+        }
+    }
 };

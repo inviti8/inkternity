@@ -252,7 +252,7 @@ void rig_events(GUIManager& gui, World& world, SkeletalCanvasComponent& sk, cons
     });
 }
 
-void events_panel(GUIManager& gui, World& world) {
+void events_panel(GUIManager& gui, World& world, const PickSound& pickSound) {
     World* w = &world;
     auto changed = [w, &gui] { w->set_has_unsaved_local_changes(true); gui.set_to_layout(); };
     gui.new_id("events panel", [&] {
@@ -265,6 +265,44 @@ void events_panel(GUIManager& gui, World& world) {
                 const uint32_t eventId = e.id;
                 input_text_field(gui, "name", "Name", &e.name, { .onEdit = changed });
                 input_text_field(gui, "description", "Note", &e.description, { .onEdit = changed });
+                // The event's sound: played every time the event fires.
+                if (e.has_audio()) {
+                    auto res = world.netObjMan.get_obj_temporary_ref_from_id<ResourceData>(e.audioId);
+                    left_to_right_line_layout(gui, [&] {
+                        text_label(gui, "Sound: " + ((res && !res->name.empty()) ? res->name : std::string("?")));
+                        text_button(gui, "sound clear", "Remove", {
+                            .onClick = [w, eventId, changed] {
+                                if (CanvasEvent* ev = w->events.find(eventId)) { ev->audioId = {}; ev->audioLoops = false; }
+                                changed();
+                            }
+                        });
+                    });
+                    checkbox_boolean_field(gui, "sound loop", "Loop, as the background sound", &e.audioLoops, changed);
+                }
+                else {
+                    text_button(gui, "sound attach", "Attach a sound (mp3)…", {
+                        .wide = true,
+                        .onClick = [w, eventId, changed, pickSound] {
+                            if (!pickSound) return;
+                            pickSound([w, eventId, changed](const std::filesystem::path& file) {
+                                std::error_code ec;
+                                const auto size = std::filesystem::file_size(file, ec);
+                                if (ec) return;
+                                const size_t current = Waypoint::compute_canvas_audio_total_bytes(*w);
+                                if (current + static_cast<size_t>(size) > Waypoint::TOTAL_AUDIO_BUDGET_BYTES) {
+                                    Logger::get().log("WORLDFATAL", "Sound not attached: the canvas would hold more than 30 MB of audio.");
+                                    return;
+                                }
+                                auto res = w->rMan.add_resource_file(file);
+                                CanvasEvent* ev = w->events.find(eventId);
+                                if (!res || !ev) return;
+                                ev->audioId = res.get_net_id();
+                                changed();
+                            });
+                        }
+                    });
+                }
+                checkbox_boolean_field(gui, "sound stop", "Stops the background sound", &e.stopAudio, changed);
                 const Usage u = usage_of(world, eventId);
                 left_to_right_line_layout(gui, [&] {
                     text_label_light(gui, "Fired by " + std::to_string(u.firedBy) + ", heard by " + std::to_string(u.heardBy));

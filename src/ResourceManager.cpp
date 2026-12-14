@@ -196,6 +196,12 @@ void ResourceManager::import_resource_map(const std::unordered_map<NetworkingObj
 void ResourceManager::save_file(cereal::PortableBinaryOutputArchive& a) const {
     std::unordered_set<NetworkingObjects::NetObjID> usedResources;
     world.drawProg.get_used_resources(usedResources);
+    // Sounds are referred to by waypoints and events, not by anything on a layer.
+    if (auto& nodes = world.wpGraph.get_nodes())
+        for (auto& info : *nodes)
+            if (info.obj->has_audio()) usedResources.insert(info.obj->get_audio_id());
+    for (const auto& e : world.events.list)
+        if (e.has_audio()) usedResources.insert(e.audioId);
     std::unordered_map<NetworkingObjects::NetObjID, ResourceData> strippedResources;
     for(auto& n : resourceList)
         strippedResources.emplace(n.get_net_id(), *n);

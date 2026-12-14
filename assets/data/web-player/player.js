@@ -372,6 +372,7 @@ function fireEvent(id, delay, depth) {
 }
 function dispatchEvent(id, depth) {
   if (depth > MAX_EVENT_CHAIN) return;
+  eventSound(id);
   for (const it of dynItems) {
     const c = it.c;
     if (c.t === 'fx') {                      // particle effects: stop wins over start
@@ -1101,7 +1102,7 @@ function initSettings() {
     el.onchange = () => { settings[key] = el.checked; saveSettings(); apply(); }; apply(); };
   const pick = (id, key, apply) => { const el = $(id); el.value = String(settings[key]);
     el.onchange = () => { settings[key] = Number(el.value); saveSettings(); apply(); }; apply(); };
-  check('setSound', 'sound', () => { if (!settings.sound) stopAudio(); else if (scene) applyAudioRule(current); });
+  check('setSound', 'sound', () => { if (!settings.sound) { stopAudio(); stopOver(); } else if (scene) applyAudioRule(current); });
   check('setFrame', 'frame', () => { maskOn = settings.frame; });
   check('setLandscape', 'landscape', () => {});
   check('setAhead', 'ahead', () => {});
@@ -1185,10 +1186,29 @@ function applyAudioRule(i) {
   if (!settings.sound) return;
   const r = resolveAudio(i), n = r >= 0 ? scene.waypoints[r] : null;
   if (!n || !n.audio) return;
-  let a = clips.get(n.audio);
-  if (!a) { a = new Audio(BASE + '/fx/' + n.audio); clips.set(n.audio, a); }
+  const a = clipFor(n.audio);
   a.loop = !!n.audioLoops;
   playing = a; startClip(a);
+}
+// An event's own sound: "stop" silences the background sound first; a looping
+// sound becomes the background sound, any other plays once over it.
+const overClips = new Set();
+function clipFor(file) {
+  let a = clips.get(file);
+  if (!a) { a = new Audio(BASE + '/fx/' + file); clips.set(file, a); }
+  return a;
+}
+function stopOver() { for (const a of overClips) a.pause(); overClips.clear(); }
+function eventSound(id) {
+  const e = (scene.events || []).find(e => e.id === id);
+  if (!e || !(e.audio || e.stopAudio)) return;
+  if (e.stopAudio) stopAudio();
+  if (!e.audio || !settings.sound) return;
+  if (e.audioLoops) { stopAudio(); const a = clipFor(e.audio); a.loop = true; playing = a; startClip(a); return; }
+  const a = clipFor(e.audio).cloneNode();        // its own element, so the same sound can overlap itself
+  overClips.add(a);
+  a.addEventListener('ended', () => overClips.delete(a));
+  const p = a.play(); if (p) p.catch(() => overClips.delete(a));
 }
 for (const ev of ['pointerdown', 'keydown'])
   addEventListener(ev, () => { if (blockedClip && blockedClip === playing) { const a = blockedClip; blockedClip = null; startClip(a); } }, true);

@@ -1442,7 +1442,15 @@ bool export_world(World& world, const std::filesystem::path& outDir,
     scene["title"] = g_siteTitle;
     if (!world.events.list.empty()) {     // EVENTS.md: names are for people reading the file; the player uses ids
         json ev = json::array();
-        for (const auto& e : world.events.list) ev.push_back(json{{"id", e.id}, {"name", e.name}});
+        for (const auto& e : world.events.list) {
+            json je{{"id", e.id}, {"name", e.name}};
+            if (e.has_audio()) {     // the event's sound, as for a waypoint's
+                const std::string clip = export_runtime_resource(cx, e.audioId, ".mp3");
+                if (!clip.empty()) { je["audio"] = clip; je["audioLoops"] = e.audioLoops; cx.st.audioClips++; }
+            }
+            if (e.stopAudio) je["stopAudio"] = true;
+            ev.push_back(je);
+        }
         scene["events"] = ev;
     }
     if (g_siteLandscape) scene["orientation"] = "landscape";

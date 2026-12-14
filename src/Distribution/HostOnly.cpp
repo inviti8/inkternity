@@ -437,7 +437,8 @@ int run_host(const Args& args) {
 // position log tells us whether the parse stayed aligned to the very end
 // (recovery trustworthy) or desynced early (a real serialization bug).
 int run_recover(const std::filesystem::path& inPath,
-                const std::filesystem::path& outPath) {
+                const std::filesystem::path& outPath,
+                const std::filesystem::path& eventSound = {}) {
     early_log("recover: in=" + inPath.string() + " out=" + outPath.string());
     if (!std::filesystem::exists(inPath)) {
         early_log("input canvas does not exist: " + inPath.string());
@@ -512,6 +513,21 @@ int run_recover(const std::filesystem::path& inPath,
         return 1;
     }
     World::recoveryLoad = false;
+
+    // Test aid (event-sound=<mp3>): add an event "sound test" carrying this sound,
+    // so saving, loading and exporting an event's sound can be checked headlessly.
+    if (!eventSound.empty()) {
+        auto res = world->rMan.add_resource_file(eventSound);
+        if (res) {
+            const uint32_t id = world->events.add("sound test");
+            world->events.find(id)->audioId = res.get_net_id();
+        }
+    }
+    for (const auto& e : world->events.list)
+        if (e.has_audio()) {
+            auto res = world->netObjMan.get_obj_temporary_ref_from_id<ResourceData>(e.audioId);
+            Logger::get().log("USERINFO", "event \"" + e.name + "\" sound: " + (res && res->data ? res->name + ", " + std::to_string(res->data->size()) + " bytes" : std::string("MISSING")));
+        }
 
     try {
         world->save_recovery_copy(outPath);
@@ -1061,8 +1077,11 @@ std::optional<int> dispatch(int argc, char** argv) {
             early_log("usage: --recover-canvas <in-canvas> <out-canvas>");
             return 1;
         }
+        std::filesystem::path sound;
+        for (int i = 4; i < argc; ++i)
+            if (std::string(argv[i]).rfind("event-sound=", 0) == 0) sound = std::string(argv[i]).substr(12);
         return run_recover(std::filesystem::path(argv[2]),
-                           std::filesystem::path(argv[3]));
+                           std::filesystem::path(argv[3]), sound);
     }
 
     if (cmd == "--waypoint-report") {

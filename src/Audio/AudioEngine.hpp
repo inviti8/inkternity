@@ -1,4 +1,5 @@
 #pragma once
+#include <vector>
 #include "miniaudio.h"
 #include <Helpers/NetworkingObjects/NetObjID.hpp>
 #include <memory>
@@ -48,6 +49,12 @@ class AudioEngine {
         // "audio replays from the predecessor" rule).
         void play(NetworkingObjects::NetObjID resourceId, bool loops, World& world);
 
+        // EVENTS.md — plays a sound once on top of whatever is playing, without
+        // touching the current clip. At most MAX_OVER at a time (the oldest goes).
+        void play_over(NetworkingObjects::NetObjID resourceId, World& world);
+        void stop_over();
+        static constexpr size_t MAX_OVER = 8;
+
         // True when ma_engine_init succeeded. False on systems with no
         // audio output. Used by the rest of the app for diagnostics only;
         // play() / stop_current() are no-ops when not ready, callers
@@ -64,6 +71,13 @@ class AudioEngine {
         // Both objects are heap-allocated so AudioEngine's own
         // footprint stays stable. ma_decoder must outlive ma_sound;
         // the dtor / stop_current() teardown order respects this.
+        struct Voice {
+            std::unique_ptr<ma_sound>   sound;
+            std::unique_ptr<ma_decoder> decoder;
+            std::shared_ptr<std::string> bytes;
+        };
+        std::vector<Voice> over_;
+        static void release(Voice& v);
         std::unique_ptr<ma_sound>   currentSound_;
         std::unique_ptr<ma_decoder> currentDecoder_;
         // Shared ownership of the source-of-truth bytes — ma_decoder

@@ -297,7 +297,9 @@ void Toolbar::layout_run() {
                                     .layoutDirection = CLAY_TOP_TO_BOTTOM
                                 }
                             }) {
-                                EventsGUI::events_panel(gui, *main.world);
+                                EventsGUI::events_panel(gui, *main.world, [this](std::function<void(const std::filesystem::path&)> done) {
+                                    open_file_selector("Event sound", {{"MP3 audio", "mp3"}}, [done](const std::filesystem::path& p, const auto&) { done(p); });
+                                });
                             }
                         }
                     });

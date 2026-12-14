@@ -1299,6 +1299,7 @@ void World::save_file(cereal::PortableBinaryOutputArchive& a) const {
     gridMan.save_file(a);
     rMan.save_file(a);
     a(events);   // EVENTS.md (0.37.0)
+    events.save_sounds(a);   // 0.40.0
     // P0-C2: subscription metadata. Always written from format v0.11
     // onward; load gates on >= 0.11 so older files don't try to consume
     // bytes that aren't there.
@@ -1351,6 +1352,7 @@ void World::load_file(cereal::PortableBinaryInputArchive& a, VersionNumber versi
     mark("rMan");       rMan.load_file(a, version);
     events.clear();
     if (version >= VersionNumber(0, 37, 0)) { mark("events"); a(events); }   // EVENTS.md
+    if (version >= VersionNumber(0, 40, 0)) events.load_sounds(a);
     if (version >= VersionNumber(0, 11, 0)) {
         mark("canvasId");          a(canvasId);
         mark("artistMemberPubkey"); a(artistMemberPubkey);

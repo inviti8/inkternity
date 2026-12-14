@@ -305,17 +305,18 @@ void Waypoint::publish_stop_audio_update(const NetObjTemporaryPtr<Waypoint>& o) 
 
 size_t Waypoint::compute_canvas_audio_total_bytes(World& w) {
     auto& nodes = w.wpGraph.get_nodes();
-    if (!nodes) return 0;
     std::unordered_set<NetObjID> seen;
     size_t total = 0;
-    for (auto& info : *nodes) {
-        const NetObjID id = info.obj->audioId;
-        if (id == NetObjID{}) continue;
-        if (!seen.insert(id).second) continue;   // already counted
+    auto count = [&](const NetObjID& id) {
+        if (id == NetObjID{}) return;
+        if (!seen.insert(id).second) return;   // already counted
         auto resourceRef = w.netObjMan.get_obj_temporary_ref_from_id<ResourceData>(id);
         if (resourceRef && resourceRef->data)
             total += resourceRef->data->size();
-    }
+    };
+    if (nodes)
+        for (auto& info : *nodes) count(info.obj->audioId);
+    for (const auto& e : w.events.list) count(e.audioId);   // EVENTS.md: sounds on events share the budget
     return total;
 }
 

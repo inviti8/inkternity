@@ -92,6 +92,7 @@ void ReaderMode::set_active(bool a) {
         // any pending deferred audio-rule application so toggling
         // back on later starts clean from the new arrival.
         world.main.audioEngine.stop_current();
+        world.main.audioEngine.stop_over();
         audioApplyPending = false;
         audioApplyDelay   = 0.0f;
         pendingEvents.clear();
@@ -270,6 +271,16 @@ void ReaderMode::dispatch_event(uint32_t eventId, int depth) {
     if (depth > MAX_EVENT_CHAIN) {
         Logger::get().log("WARN", "Events: chain longer than MAX_EVENT_CHAIN, dropped \"" + world.events.name_of(eventId) + "\"");
         return;
+    }
+    // The event's own sound (EVENTS.md): stop first, then once over the current
+    // sound, or as the new background sound when it loops.
+    if (const CanvasEvent* e = world.events.find(eventId)) {
+        AudioEngine& engine = world.main.audioEngine;
+        if (e->stopAudio) engine.stop_current();
+        if (e->has_audio()) {
+            if (e->audioLoops) engine.play(e->audioId, true, world);
+            else engine.play_over(e->audioId, world);
+        }
     }
     world.drawProg.deliver_canvas_event(eventId);
     // "Go to waypoint" (EVENTS.md §6): the first waypoint that asks for this event
