@@ -52,15 +52,42 @@ namespace {
 using json = nlohmann::json;
 constexpr int TILE = 512;
 
-// Everything is written in one double-precision space "W":
-//   W = (world - ref.pos) / ref.inverseScale
-// with ref = the first waypoint's camera (else the saved camera). Doubles carry
-// 53 bits, enough for this spike's canvas; the real format needs a hierarchical
-// scheme for unbounded zoom depth.
-struct Ref {
-    WorldVec pos;
-    double invScale;
+// Coordinates (WEB_EXPORT.md decision 4). The app's world is an exact integer
+// lattice (WorldScalar = big integer / 2^32) with no size limit, so one double
+// origin cannot hold a deep canvas. Every position is therefore written relative
+// to an ANCHOR: a point (nx, ny) * 2^e lattice units with a unit of 2^e lattice
+// units. Anchors are exact (written as integers), made automatically wherever an
+// element does not fit an existing one, and an element's numbers stay small:
+// its unit within 2^ANCHOR_SCALE_BITS of the anchor's, its origin within
+// 2^ANCHOR_REACH_BITS anchor units.
+using BigInt = boost::multiprecision::cpp_int;
+constexpr int ANCHOR_SCALE_BITS = 10;
+constexpr int ANCHOR_REACH_BITS = 22;
+
+struct Anchor {
+    BigInt nx, ny;      // origin = (nx, ny) << e, in lattice units
+    int e = 0;          // unit = 2^e lattice units
 };
+
+// The frame numbers are written in: one anchor.
+struct Ref {
+    WorldVec pos;       // anchor origin
+    int e = 0;
+    int a = -1;         // anchor index
+};
+
+// v / 2^e as a double, for any size of v and e.
+double scaled(const WorldScalar& v, int e) {
+    BigInt u = v.get_underlying_val();
+    if (e > 64) { u >>= (e - 64); e = 64; }
+    return std::ldexp(u.convert_to<double>(), -e);
+}
+
+// log2 of a positive lattice value (-1 for zero or negative).
+int lattice_log2(const WorldScalar& v) {
+    const BigInt& u = v.get_underlying_val();
+    return u > 0 ? static_cast<int>(boost::multiprecision::msb(u)) : -1;
+}
 
 struct Stats {
     uint64_t rasterFiles = 0, rasterBytes = 0, rasterLevel0Bytes = 0, rasterPixelsL0 = 0;
@@ -81,10 +108,19 @@ struct Stats {
 json xf_to_json(const CoordSpaceHelper& c, const Ref& ref) {
     const WorldVec d = c.pos - ref.pos;
     return json{
-        {"x", static_cast<double>(d.x()) / ref.invScale},
-        {"y", static_cast<double>(d.y()) / ref.invScale},
-        {"s", static_cast<double>(c.inverseScale) / ref.invScale},
+        {"a", ref.a},
+        {"x", scaled(d.x(), ref.e)},
+        {"y", scaled(d.y(), ref.e)},
+        {"s", scaled(c.inverseScale, ref.e)},
         {"r", c.rotation}};
+}
+
+bool fits_anchor(const Anchor& an, const Ref& ref, const CoordSpaceHelper& c) {
+    const int le = lattice_log2(c.inverseScale);
+    if (le < 0 || std::abs(le - an.e) > ANCHOR_SCALE_BITS) return false;
+    const WorldVec d = c.pos - ref.pos;
+    const double lim = std::ldexp(1.0, ANCHOR_REACH_BITS);
+    return std::abs(scaled(d.x(), ref.e)) < lim && std::abs(scaled(d.y(), ref.e)) < lim;
 }
 
 bool write_bytes(const std::filesystem::path& p, const void* data, size_t n) {
@@ -138,7 +174,7 @@ json write_level_tiles(const SkBitmap& bmp, const std::filesystem::path& dir,
 struct RasterPiece {
     SkBitmap bmp;
     int bx = 0, by = 0;              // bitmap origin in the piece's own pixel space
-    double x = 0, y = 0, s = 1, r = 0;   // the piece's space in W (see xf_to_json)
+    double x = 0, y = 0, s = 1, r = 0;   // the piece's space in its run's anchor (see xf_to_json)
 };
 
 bool composite_piece(MyPaintLayerCanvasComponent& mp, RasterPiece& out) {
@@ -262,7 +298,7 @@ json build_pyramid(int W, int H, const std::filesystem::path& dir, const std::st
 // A layer's mask shapes, each in its own element space.
 struct MaskShape {
     SkPath path;
-    double x = 0, y = 0, s = 1, r = 0;
+    double x = 0, y = 0, s = 1, r = 0;   // in the same anchor as the run it clips
     bool inverted = false;
 };
 
@@ -439,7 +475,7 @@ std::vector<Vector2f> flatten_outline(const SkPath& path) {
 
 struct Ctx {
     World& world;
-    Ref ref;
+    std::vector<Anchor> anchors;
     std::filesystem::path outDir;
     Stats st;
     int nextId = 0;
@@ -449,6 +485,30 @@ struct Ctx {
     std::string forceBakeLayer;      // test aid: bake this layer as if it were masked
     std::vector<CoordSpaceHelper> waypointCams;
     std::vector<Vector2f> waypointWindows;
+
+    Ref ref_of(int a) const {
+        const Anchor& an = anchors[static_cast<size_t>(a)];
+        return Ref{WorldVec{WorldScalar(BigInt(an.nx << an.e), true), WorldScalar(BigInt(an.ny << an.e), true)}, an.e, a};
+    }
+    // The anchor these coordinates are written in: the existing one closest in
+    // scale that they fit, else a new one at their own position and scale.
+    Ref anchor_for(const CoordSpaceHelper& c) {
+        const int le = std::max(0, lattice_log2(c.inverseScale));
+        int best = -1, bestDiff = 0;
+        for (size_t i = 0; i < anchors.size(); ++i) {
+            const int diff = std::abs(le - anchors[i].e);
+            if (best >= 0 && diff >= bestDiff) continue;
+            if (fits_anchor(anchors[i], ref_of(static_cast<int>(i)), c)) { best = static_cast<int>(i); bestDiff = diff; }
+        }
+        if (best >= 0) return ref_of(best);
+        Anchor an;
+        an.e = le;
+        an.nx = c.pos.x().get_underlying_val() >> le;
+        an.ny = c.pos.y().get_underlying_val() >> le;
+        anchors.push_back(std::move(an));
+        return ref_of(static_cast<int>(anchors.size()) - 1);
+    }
+    json xf(const CoordSpaceHelper& c) { return xf_to_json(c, anchor_for(c)); }
 };
 
 // Copies an embedded resource (rig JSON, rig atlas, particle library) to
@@ -625,7 +685,7 @@ json export_component(Ctx& cx, CanvasComponentContainer& cont) {
             j["kind"] = static_cast<int>(type);
             break;
     }
-    j["xf"] = xf_to_json(cont.coords, cx.ref);
+    j["xf"] = cx.xf(cont.coords);
     return j;
 }
 
@@ -709,7 +769,7 @@ json bake_layer(Ctx& cx, DrawingProgramLayerListItem& item,
     j["levels"] = std::move(levels);
     j["t"] = "raster";
     j["baked"] = sources.size();
-    j["xf"] = xf_to_json(target, cx.ref);
+    j["xf"] = cx.xf(target);
     cx.st.rasterOutputs++;
     cx.st.bakedLayers++;
     cx.st.bakedElements += sources.size();
@@ -724,14 +784,14 @@ json bake_layer(Ctx& cx, DrawingProgramLayerListItem& item,
 void export_layer_components(Ctx& cx, DrawingProgramLayerListItem& item, json& comps, bool animated) {
     // Mask shapes clip the whole layer. On static content they are baked into the
     // painted pieces; inside an animated group they are ignored (decision 8).
-    std::vector<MaskShape> masks;
+    struct MaskSource { SkPath path; CoordSpaceHelper coords; bool inverted; };
+    std::vector<MaskSource> masks;
     for (auto& ci : *item.get_layer().components) {
         auto& comp = ci.obj->get_comp();
         if (!comp.is_mask()) continue;
         std::optional<SkPath> path = comp.get_mask_path();
         if (!path.has_value() || path->isEmpty()) continue;
-        const json xf = xf_to_json(ci.obj->coords, cx.ref);
-        masks.push_back(MaskShape{*path, xf["x"], xf["y"], xf["s"], xf["r"], comp.is_mask_inverted()});
+        masks.push_back(MaskSource{*path, ci.obj->coords, comp.is_mask_inverted()});
     }
     if (!masks.empty() && animated) {
         cx.st.masksIgnoredAnimated++;
@@ -750,17 +810,23 @@ void export_layer_components(Ctx& cx, DrawingProgramLayerListItem& item, json& c
     uint64_t maskedHere = 0, notMaskedHere = 0;
 #ifdef HVYM_HAS_LIBMYPAINT
     std::vector<RasterPiece> run;
+    Ref runRef;                       // the anchor every piece of the run is written in
     double runMin = 0, runMax = 0, runPixels = 0;
     auto flush = [&]() {
         if (run.empty()) return;
         const std::string id = "c" + std::to_string(cx.nextId++);
         maskedHere += masks.empty() ? 0 : run.size();
+        std::vector<MaskShape> runMasks;
+        for (const MaskSource& m : masks) {
+            const json xf = xf_to_json(m.coords, runRef);
+            runMasks.push_back(MaskShape{m.path, xf["x"], xf["y"], xf["s"], xf["r"], m.inverted});
+        }
         // A masked layer always goes through the merge path, even for one piece,
         // because that is where the mask is applied.
         json j = (run.size() == 1 && masks.empty())
                      ? export_single_piece(run[0], cx.outDir / "tiles", id, cx.st)
-                     : export_merged_run(run, cx.outDir / "tiles", id, cx.st, masks);
-        if (!j.is_null() && !j.empty()) comps.push_back(std::move(j));
+                     : export_merged_run(run, cx.outDir / "tiles", id, cx.st, runMasks);
+        if (!j.is_null() && !j.empty()) { j["xf"]["a"] = runRef.a; comps.push_back(std::move(j)); }
         run.clear();
         runPixels = 0;
     };
@@ -788,7 +854,13 @@ void export_layer_components(Ctx& cx, DrawingProgramLayerListItem& item, json& c
             flushOthers();
             RasterPiece p;
             if (!composite_piece(static_cast<MyPaintLayerCanvasComponent&>(comp), p)) continue;
-            const json xf = xf_to_json(ci.obj->coords, cx.ref);
+            // A piece that does not fit the run's anchor starts a new run.
+            if (!run.empty() && !fits_anchor(cx.anchors[static_cast<size_t>(runRef.a)], runRef, ci.obj->coords)) {
+                cx.st.mergeSplitsScale++;
+                flush();
+            }
+            if (run.empty()) runRef = cx.anchor_for(ci.obj->coords);
+            const json xf = xf_to_json(ci.obj->coords, runRef);
             p.x = xf["x"]; p.y = xf["y"]; p.s = xf["s"]; p.r = xf["r"];
             cx.st.rasterPieces++;
             const double px = static_cast<double>(p.bmp.width()) * p.bmp.height();
@@ -858,10 +930,9 @@ json export_item(Ctx& cx, DrawingProgramLayerListItem& item, bool animated = fal
                              {"minPx", item.get_auto_trigger_min_screen_px()}};
     }
     if (item.is_parallax_group()) {
-        const WorldVec d = item.get_parallax_anchor() - cx.ref.pos;
-        j["parallaxGroup"] = json{{"ax", static_cast<double>(d.x()) / cx.ref.invScale},
-                                  {"ay", static_cast<double>(d.y()) / cx.ref.invScale},
-                                  {"refScale", static_cast<double>(item.get_parallax_ref_scale()) / cx.ref.invScale}};
+        // The parallax anchor point and reference scale, as a frame like any other.
+        const json xf = cx.xf(CoordSpaceHelper(item.get_parallax_anchor(), item.get_parallax_ref_scale(), 0.0));
+        j["parallaxGroup"] = json{{"a", xf["a"]}, {"ax", xf["x"]}, {"ay", xf["y"]}, {"refScale", xf["s"]}};
     }
     if (item.get_parallax_depth() != 0.0f) j["parallaxDepth"] = item.get_parallax_depth();
     if (item.is_anim_fx_group()) {
@@ -870,7 +941,7 @@ json export_item(Ctx& cx, DrawingProgramLayerListItem& item, bool animated = fal
     }
     if (const MotionPath* mp = item.get_motion_path()) {
         json p;
-        p["xf"] = xf_to_json(mp->coords, cx.ref);
+        p["xf"] = cx.xf(mp->coords);
         auto vecs = [](const std::vector<Vector2f>& v) {
             json a = json::array();
             for (auto& q : v) { a.push_back(q.x()); a.push_back(q.y()); }
@@ -913,26 +984,14 @@ bool export_world(World& world, const std::filesystem::path& outDir,
         std::filesystem::create_directories(outDir / sub, ec);
     if (ec) { log("cannot create output folder: " + ec.message()); return false; }
 
-    Ctx cx{world, Ref{}, outDir, Stats{}, 0, {}};
+    Ctx cx{world, {}, outDir, Stats{}, 0, {}};
     cx.mergeRasters = mergeRasters;
     cx.forceBakeLayer = forceBakeLayer;
     auto& wp = world.wpGraph;
-    bool haveRef = false;
-    if (wp.get_nodes()) {
-        for (auto& info : *wp.get_nodes()) {
-            cx.ref.pos = info.obj->get_coords().pos;
-            cx.ref.invScale = static_cast<double>(info.obj->get_coords().inverseScale);
-            haveRef = true;
-            break;
-        }
-    }
-    if (!haveRef) {
-        cx.ref.pos = world.drawData.cam.c.pos;
-        cx.ref.invScale = static_cast<double>(world.drawData.cam.c.inverseScale);
-    }
 
     json scene;
-    scene["version"] = 0;
+    scene["version"] = 1;     // 1: positions are relative to anchors
+    scene["home"] = cx.xf(world.drawData.cam.c);     // where the artist left the view
     scene["tile"] = TILE;
     const SkColor4f bg = world.canvasTheme.get_back_color();
     scene["background"] = {bg.fR, bg.fG, bg.fB, bg.fA};
@@ -947,7 +1006,7 @@ bool export_world(World& world, const std::filesystem::path& outDir,
             auto& w = *info.obj;
             json n;
             n["label"] = w.get_label();
-            n["cam"] = xf_to_json(w.get_coords(), cx.ref);
+            n["cam"] = cx.xf(w.get_coords());
             cx.waypointCams.push_back(w.get_coords());
             cx.waypointWindows.push_back(Vector2f{static_cast<float>(w.get_window_size().x()), static_cast<float>(w.get_window_size().y())});
             n["window"] = {w.get_window_size().x(), w.get_window_size().y()};
@@ -996,12 +1055,17 @@ bool export_world(World& world, const std::filesystem::path& outDir,
     if (auto* root = world.drawProg.layerMan.get_layer_tree_root())
         scene["root"] = export_item(cx, *root);
 
+    json anchors = json::array();
+    for (const Anchor& an : cx.anchors)
+        anchors.push_back(json{{"e", an.e}, {"x", an.nx.str()}, {"y", an.ny.str()}});
+    scene["anchors"] = std::move(anchors);
+
     const std::string text = scene.dump();
     write_bytes(outDir / "scene.json", text.data(), text.size());
 
     const auto& s = cx.st;
     auto mb = [](uint64_t b) { return std::to_string(b / 1048576) + "." + std::to_string((b % 1048576) * 10 / 1048576) + " MB"; };
-    log("scene.json: " + mb(text.size()));
+    log("scene.json: " + mb(text.size()) + ", " + std::to_string(cx.anchors.size()) + " anchor(s)");
     log("raster: " + std::to_string(s.rasterFiles) + " tiles, " + mb(s.rasterBytes) +
         " (level 0 only: " + mb(s.rasterLevel0Bytes) + ", level-0 bounds " +
         std::to_string(s.rasterPixelsL0 / 1000000) + " MP)");

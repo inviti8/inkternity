@@ -4,6 +4,10 @@
 // (frame time, draw calls, GPU texture memory, load queue).
 //
 // Camera model is the app's: screenPx -> W = R(r) * px * s + (x, y), all doubles.
+// "W" is the frame of ONE anchor at a time (see the anchors section): the scene
+// file gives every position relative to an anchor, and the player rewrites them
+// into the frame of the anchor nearest the camera, so the doubles stay small
+// however deep the canvas goes.
 'use strict';
 
 const canvas = document.getElementById('c');
@@ -355,6 +359,92 @@ function tapAt(px, py) {
   return hit;
 }
 
+// ---------- anchors (WEB_EXPORT.md decision 4) ----------
+// An anchor is an exact point and unit on the app's integer lattice: origin
+// (X, Y) * 2^e, unit 2^e. Positions in the file are {a, x, y, s}: anchor index,
+// offset and scale in that anchor's units. rebase(f) rewrites every position in
+// place into anchor f's frame; differences between anchors are taken in exact
+// integers, so nothing near the camera loses precision.
+let anchors = [], frameA = 0, relF = [];
+const anchored = [];      // {o: {a, x, y, s} as loaded, set(x, y, s)}
+const frameBoxes = [];    // {a, src: box in anchor a's frame, bb: the live box in W}
+// big * 2^-sh as a double, for any size of big.
+function bigScaled(big, sh) {
+  const neg = big < 0n; if (neg) big = -big;
+  const bits = big.toString(2).length, drop = Math.max(0, bits - 64);
+  const v = Number(big >> BigInt(drop)) * Math.pow(2, drop - sh);
+  return neg ? -v : v;
+}
+// Anchor i expressed in anchor f's frame: origin (x, y) and unit k.
+function anchorRel(i, f) {
+  const A = anchors[i], B = anchors[f], m = Math.min(A.e, B.e);
+  const sa = BigInt(A.e - m), sb = BigInt(B.e - m);
+  return { x: bigScaled((A.X << sa) - (B.X << sb), B.e - m), y: bigScaled((A.Y << sa) - (B.Y << sb), B.e - m), k: Math.pow(2, A.e - B.e) };
+}
+function registerXf(o, set) { anchored.push({ o: { a: o.a, x: o.x, y: o.y, s: o.s }, set }); }
+function rebase(f) {
+  const old = anchorRel(frameA, f);
+  if (!isFinite(old.x) || !isFinite(old.y) || !isFinite(old.k) || old.k === 0) return false;
+  relF = anchors.map((_, i) => anchorRel(i, f));
+  for (const e of anchored) {
+    const R = relF[e.o.a];
+    const x = R.x + R.k * e.o.x, y = R.y + R.k * e.o.y, sc = R.k * e.o.s;
+    // Too far to express (hundreds of zoom doublings away): scale 0 = never drawn.
+    if (isFinite(x) && isFinite(y) && isFinite(sc)) e.set(x, y, sc); else e.set(0, 0, 0);
+  }
+  for (const b of frameBoxes) {
+    const R = relF[b.a];
+    for (let i = 0; i < 4; i++) b.bb[i] = (i % 2 ? R.y : R.x) + R.k * b.src[i];
+  }
+  const conv = (x, y) => [old.x + old.k * x, old.y + old.k * y];
+  [cam.x, cam.y] = conv(cam.x, cam.y); cam.s *= old.k;
+  if (move) {
+    [move.sx, move.sy] = conv(move.sx, move.sy); move.s0 *= old.k;
+    [move.T.cx, move.T.cy] = conv(move.T.cx, move.T.cy); move.T.s *= old.k;
+  }
+  frameA = f;
+  return true;
+}
+// While the reader moves freely, hop to the anchor that suits the camera best
+// once the current one is a poor fit (camera far from its origin or scale).
+const FRAME_SCALE_BITS = 9, FRAME_REACH = Math.pow(2, 21);
+function frameCost(R) {      // how badly the camera fits an anchor given in the current frame
+  if (!(R.k > 0) || !isFinite(R.k)) return Infinity;
+  if (Math.abs(cam.x - R.x) / R.k > FRAME_REACH || Math.abs(cam.y - R.y) / R.k > FRAME_REACH) return Infinity;
+  return Math.abs(Math.log2(cam.s / R.k));
+}
+function tickFrame() {
+  if (move || anchors.length < 2) return;
+  const here = frameCost(relF[frameA]);
+  if (here <= FRAME_SCALE_BITS) return;
+  let best = -1, bestCost = here - 2;
+  for (let i = 0; i < anchors.length; i++) {
+    const c = frameCost(relF[i]);
+    if (c < bestCost) { best = i; bestCost = c; }
+  }
+  if (best >= 0) rebase(best);
+}
+function loadAnchors() {
+  if (scene.version !== 1) throw new Error('this player reads scene version 1, the file is version ' + scene.version);
+  anchors = scene.anchors.map(a => ({ e: a.e, X: BigInt(a.x), Y: BigInt(a.y) }));
+  const reg = xf => registerXf(xf, (x, y, sc) => { xf.x = x; xf.y = y; xf.s = sc; });
+  const walk = node => {
+    if (node.motionPath) reg(node.motionPath.xf);
+    if (node.parallaxGroup) {
+      const g = node.parallaxGroup;
+      registerXf({ a: g.a, x: g.ax, y: g.ay, s: g.refScale }, (x, y, sc) => { g.ax = x; g.ay = y; g.refScale = sc; });
+    }
+    for (const c of node.components || []) if (c.xf) reg(c.xf);
+    for (const k of node.children || []) walk(k);
+  };
+  walk(scene.root);
+  for (const n of scene.waypoints) { n.camA = n.cam.a; reg(n.cam); }
+  reg(scene.home);
+  frameA = scene.waypoints.length ? scene.waypoints[0].cam.a : scene.home.a;
+  relF = anchors.map((_, i) => anchorRel(i, frameA));
+  rebase(frameA);
+}
+
 // ---------- scene prep ----------
 const items = [];        // flattened, in draw order (bottom first)
 const flipbooks = [];
@@ -385,12 +475,14 @@ function prep(node, ctx) {
              bb: [Infinity, Infinity, -Infinity, -Infinity], name: node.name,
              mp: node.motionPath && node.motionPath.points.length >= 4 ? node.motionPath : null, pathT: 0, pathRev: false, parallax: ctx.parallax || null };
       flipbooks.push(fb);
+      frameBoxes.push({ a: frameA, src: null, bb: fb.bb });
     }
     if (node.animFx) {
       const mp = node.motionPath && node.motionPath.points.length >= 4 ? node.motionPath : null;
       ctx.fxg = { mp, pathT: 0, pathRev: false, minPx: node.animFxMinPx || 0, open: true, dx: 0, dy: 0,
                   bb: [Infinity, Infinity, -Infinity, -Infinity], parallax: ctx.parallax || null, name: node.name };
       fxGroups.push(ctx.fxg);
+      frameBoxes.push({ a: frameA, src: null, bb: ctx.fxg.bb });
     }
     // index 0 draws on top -> walk the list backwards for bottom-first order
     for (let i = node.children.length - 1; i >= 0; i--)
@@ -713,6 +805,11 @@ function updateMask() {
 }
 const history = [];
 function goTo(index, instant) {
+  // Work in the frame of the finer end of the move: errors then stay small
+  // compared with what is on screen all the way through.
+  const dest = scene.waypoints[index];
+  const destA = dest.camA;
+  if (destA !== frameA && (instant || dest.cam.s < cam.s)) { move = null; rebase(destA); }
   const n = scene.waypoints[index], T = waypointTarget(n);
   const [sx, sy] = camCenter(cam);
   current = index; pauseLeft = 0; guided = true;
@@ -808,7 +905,7 @@ function frame(now) {
   const dt = Math.min(0.1, (now - last) / 1000); last = now;
   frameNo++;
   resize();
-  tickMove(dt); tickFlipbooks(dt); tickFxGroups(dt); tickRuntime(dt);
+  tickMove(dt); tickFrame(); tickFlipbooks(dt); tickFxGroups(dt); tickRuntime(dt);
   stats.draws = stats.tris = stats.tilesDrawn = stats.culled = stats.fallback = stats.waiting = 0;
   curProg = null;
   gl.viewport(0, 0, canvas.width, canvas.height);
@@ -860,7 +957,7 @@ function frame(now) {
       `runtime ${rtState}  rigs ${dynItems.filter(i => i.c.t === 'rig' && i.c.rt && i.c.rt.state === 'ready').length}` +
       `  effects ${dynItems.filter(i => i.c.t === 'fx' && i.c.rt && i.c.rt.state === 'ready').length}` +
       `  particles ${rtStats.particles}  sim ${rtStats.ms.toFixed(2)} ms\n` +
-      `waypoint ${current}/${scene.waypoints.length - 1}  log2 zoom ${(-Math.log2(cam.s)).toFixed(2)}  ${winW}x${winH}@${dpr}`;
+      `waypoint ${current}/${scene.waypoints.length - 1}  anchor ${frameA}/${anchors.length - 1}  log2 zoom ${(anchors[frameA].e - anchors[0].e - Math.log2(cam.s)).toFixed(2)}  ${winW}x${winH}@${dpr}`;
     hud.textContent = hudText; acc = 0; accN = 0; worst = 0;
   }
   requestAnimationFrame(frame);
@@ -869,7 +966,10 @@ function frame(now) {
 fetch(BASE + '/scene.json').then(r => r.json()).then(s => {
   scene = s;
   resize();
+  loadAnchors();
   prep(scene.root, { alpha: 1, parallax: null });
+  for (const b of frameBoxes) b.src = b.bb.slice();      // boxes were gathered in the starting frame
   if (scene.waypoints.length) { goTo(0, true); tickMove(0); }
+  else Object.assign(cam, { x: scene.home.x, y: scene.home.y, s: scene.home.s, r: scene.home.r });
   requestAnimationFrame(frame);
 }).catch(err => { hud.textContent = 'failed to load scene: ' + err; });

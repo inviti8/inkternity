@@ -118,7 +118,7 @@ masked results against the desktop app.
   zoom levels (the sky layer asked for 85,936 x 27,391 px).
 - **Not yet tested:** baking strokes or shapes (no small masked vector layer in the test
   canvas), inverted masks, several masks on a layer, masks in animated groups.
-- **Still to do in M1:** the scene format with hierarchical coordinates.
+- **Scene format with anchors:** see 3.4.
 
 ### 3.3 Pulled forward from later milestones (2026-12-13)
 
@@ -140,6 +140,34 @@ masked results against the desktop app.
   `update_flipbook_playback` and of `drive_anim_fx`; the runtime gains `fx_set_offset`).
   No canvas with such a group was available (zynx: build it, fix bugs if they show up);
   checked only with a group simulated in the browser.
+
+### 3.4 Scene format: anchors (2026-12-13)
+
+How decision 4 is built (zynx agreed to automatic anchors). Scene version 1.
+
+- **The app's world is an exact integer lattice.** `WorldScalar` is a big integer over 2^32,
+  with no upper limit. So an anchor can be exact: origin `(x, y) * 2^e` lattice units and a
+  unit of `2^e` lattice units, written as `{"e": int, "x": "integer", "y": "integer"}` in
+  `scene.anchors`. There is no tree and no rounding between anchors.
+- **Every position is `{a, x, y, s, r}`**: anchor index, then offset and scale in that
+  anchor's units (elements, waypoint cameras, motion paths, the parallax anchor point, the
+  saved view `scene.home`). The exporter reuses the existing anchor closest in scale that
+  fits (unit within 2^10, origin within 2^22 units) and otherwise makes a new anchor at the
+  element's own position and scale. A merged raster run is written in one anchor; a piece
+  that does not fit it starts a new run.
+- **The player keeps one working frame**, the frame of one anchor. `rebase(f)` rewrites every
+  position in place into anchor `f`'s frame; the difference between two anchors is taken in
+  exact integers (BigInt) and only then turned into a double. Anything too far to express
+  gets scale 0 and is never drawn.
+- **Choosing the frame.** A waypoint move runs in the frame of its finer end. While the
+  reader moves freely, the player hops to the best-fitting anchor once the camera is more
+  than 2^9 from the current anchor's scale or 2^21 units from its origin.
+- **Known limit, not yet handled.** Transforms reach the GPU as 32-bit floats. A coarse
+  element seen from very deep (its edge inside the view at 2^24 or more times its own pixel
+  size) can sit visibly off. Fix when a canvas needs it: clip such elements to the screen in
+  double precision before upload.
+- **Not in this step:** stable IDs, the resource table with content-hashed names (both
+  wanted by events and by packaging, M6).
 
 ## 4. Decisions
 
