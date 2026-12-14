@@ -110,6 +110,7 @@ class DrawingProgramLayerManager {
             const std::vector<std::pair<CanvasComponentContainer::ObjInfoIterator, CanvasComponentContainer*>>& newObjs);
         std::vector<CanvasComponentContainer::ObjInfo*> get_flattened_component_list() const;
         std::vector<DrawingProgramLayerListItem*> get_flattened_layer_list();
+        std::vector<DrawingProgramLayerListItem*> get_flattened_static_layer_list();
         void add_undo_place_component(CanvasComponentContainer::ObjInfo* objInfo);
         DrawingProgramLayerManagerGUI listGUI;
 };

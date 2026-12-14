@@ -95,6 +95,9 @@ class DrawingProgramLayerListItem {
         const std::string& get_name() const;
         void get_flattened_component_list(std::vector<CanvasComponentContainer::ObjInfo*>& objList) const;
         void get_flattened_layer_list(std::vector<DrawingProgramLayerListItem*>& objList);
+        // Leaf layers that are NOT inside a flip-book, Anim-FX or parallax group.
+        // Content dropped on these never feeds an animated group's bounds/frames.
+        void get_flattened_static_layer_list(std::vector<DrawingProgramLayerListItem*>& objList);
         void scale_up(const WorldScalar& scaleUpAmount);
         void get_used_resources(std::unordered_set<NetworkingObjects::NetObjID>& resourceSet) const;
 

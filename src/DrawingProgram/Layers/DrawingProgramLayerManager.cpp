@@ -143,6 +143,12 @@ std::vector<DrawingProgramLayerListItem*> DrawingProgramLayerManager::get_flatte
     return toRet;
 }
 
+std::vector<DrawingProgramLayerListItem*> DrawingProgramLayerManager::get_flattened_static_layer_list() {
+    std::vector<DrawingProgramLayerListItem*> toRet;
+    layerTreeRoot->get_flattened_static_layer_list(toRet);
+    return toRet;
+}
+
 bool DrawingProgramLayerManager::layer_tree_root_exists() {
     return layerTreeRoot;
 }

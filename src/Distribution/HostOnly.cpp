@@ -713,8 +713,16 @@ int run_repair_waypoints(const std::filesystem::path& inPath,
     // wpGraph sweep is a safe no-op).
     if (!orphans.empty()) layerMan.erase_component_container(orphans);
 
-    // Target layer for the new markers: first leaf layer.
-    auto leaves = layerMan.get_flattened_layer_list();
+    // Target layer for the new markers: the first leaf layer that is NOT inside a
+    // flip-book / Anim-FX / parallax group. Markers sit at each waypoint's view, so
+    // parked in a frame layer they'd spread the group's bounds across the whole
+    // canvas and break its "on screen" trigger. Fall back to any leaf if every
+    // layer is inside such a group.
+    auto leaves = layerMan.get_flattened_static_layer_list();
+    if (leaves.empty()) {
+        early_log("repair: no layer outside an animated group; using the first layer");
+        leaves = layerMan.get_flattened_layer_list();
+    }
     if (leaves.empty()) { early_log("repair: no layer to place markers on; aborting"); SDL_Quit(); return 1; }
     DrawingProgramLayerListItem* target = leaves.front();
 

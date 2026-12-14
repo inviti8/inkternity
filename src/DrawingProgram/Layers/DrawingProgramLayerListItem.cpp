@@ -175,6 +175,16 @@ void DrawingProgramLayerListItem::get_flattened_layer_list(std::vector<DrawingPr
         objList.emplace_back(this);
 }
 
+void DrawingProgramLayerListItem::get_flattened_static_layer_list(std::vector<DrawingProgramLayerListItem*>& objList) {
+    if(folderData) {
+        if(is_flipbook_group() || is_anim_fx_group() || is_parallax_group()) return;
+        for(auto& c : *folderData->folderList)
+            c.obj->get_flattened_static_layer_list(objList);
+    }
+    else
+        objList.emplace_back(this);
+}
+
 uint32_t DrawingProgramLayerListItem::get_component_count() const {
     if(folderData) {
         uint32_t toRet = 0;
@@ -679,6 +689,9 @@ static float group_content_apparent_px(const DrawingProgramLayerListItem& item, 
     std::optional<SCollision::AABB<WorldScalar>> uni;
     bool anyOnScreen = false;
     for(auto* c : comps) {
+        // Waypoint markers are editor chrome, not group content: one parked in a
+        // frame layer must not stretch the group's bounds or count as "on screen".
+        if(c->obj->get_comp().get_type() == CanvasComponentType::WAYPOINT) continue;
         const auto& wb = c->obj->get_world_bounds();
         if(!wb.has_value()) continue;
         if(SCollision::collide(wb.value(), drawData.cam.viewingAreaGenerousCollider))
