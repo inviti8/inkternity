@@ -131,6 +131,10 @@ masked results against the desktop app.
   point, start node follows it). Restarts with the flip-book's auto trigger. Checked only by
   screenshots of the one `aqs_16` path (straight, scale 1 to 0, play once); curved paths,
   rotation along the path, loop and ping-pong are untested.
+- **Flip-book tap trigger (M4).** A tap inside a tap-triggered flip-book's box restarts it
+  (frames and path). The box is the group's bounds; the app tests exact outlines. Checked
+  only by switching the `aqs_16` butterfly to tap mode in the browser; no saved canvas with a
+  tap-triggered flip-book has been exported yet.
 
 ## 4. Decisions
 
@@ -201,7 +205,7 @@ masked results against the desktop app.
 - Transition chains: auto-advance through transition waypoints with stop time, history that
   skips them (done in spike).
 - Flip-books: frame stepping, play styles, auto trigger with size gate (done); motion path
-  (done, see 3.3); tap trigger (not done).
+  (done, see 3.3); tap trigger (done, see 3.3).
 - Parallax: one translation per layer (done).
 - Navigation overlay: back button, choice row for branches, skinned and custom-positioned
   buttons (skins exported; overlay not built).

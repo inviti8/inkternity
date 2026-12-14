@@ -309,7 +309,17 @@ function tapAt(px, py) {
     const b = screenBounds(xform(c.xf, it.parallax ? parallaxCam(it.parallax) : cam), it.lb);
     if (px >= b[0] && px <= b[2] && py >= b[1] && py <= b[3]) { c.touch = true; return true; }
   }
-  return false;
+  // Tap-triggered flip-books (re)start from their first frame; the box is the group's
+  // content at its painted position, as in the app (the app tests the exact outlines).
+  let hit = false;
+  for (const fb of flipbooks) {
+    if (fb.cfg.trigger !== 1) continue;
+    const b = screenBounds(xform({ x: 0, y: 0, s: 1, r: 0 }, fb.parallax ? parallaxCam(fb.parallax) : cam), fb.bb);
+    if (px >= b[0] && px <= b[2] && py >= b[1] && py <= b[3]) {
+      fb.t = 0; fb.playing = true; fb.pathT = 0; fb.pathRev = false; hit = true;
+    }
+  }
+  return hit;
 }
 
 // ---------- scene prep ----------
@@ -339,7 +349,7 @@ function prep(node, ctx) {
     if (node.flipbook && node.flipbook.fps > 0 && node.children.length > 1) {
       fb = { cfg: node.flipbook, n: node.children.length, frame: 0, t: 0, playing: false, onScreen: false,
              bb: [Infinity, Infinity, -Infinity, -Infinity], name: node.name,
-             mp: node.motionPath && node.motionPath.points.length >= 4 ? node.motionPath : null, pathT: 0, pathRev: false };
+             mp: node.motionPath && node.motionPath.points.length >= 4 ? node.motionPath : null, pathT: 0, pathRev: false, parallax: ctx.parallax || null };
       flipbooks.push(fb);
     }
     // index 0 draws on top -> walk the list backwards for bottom-first order
@@ -517,8 +527,12 @@ function drawItem(it) {
 
 function tickFlipbooks(dt) {
   for (const fb of flipbooks) {
+    if (fb.cfg.trigger === 1) {                  // ON_TOUCH: started by tapAt, then runs per style
+      if (fb.playing) stepFlipbook(fb, dt);
+      continue;
+    }
     // AUTO trigger: (re)start on the rising edge of "on screen and big enough".
-    const X = xform({ x: 0, y: 0, s: 1, r: 0 }, cam);
+    const X = xform({ x: 0, y: 0, s: 1, r: 0 }, fb.parallax ? parallaxCam(fb.parallax) : cam);
     const b = screenBounds(X, fb.bb);
     const visible = !(b[2] < 0 || b[3] < 0 || b[0] > winW || b[1] > winH);
     const px = visible ? Math.max(b[2] - b[0], b[3] - b[1]) : 0;
@@ -527,15 +541,18 @@ function tickFlipbooks(dt) {
     if (on && !fb.onScreen) { fb.t = 0; fb.playing = true; fb.pathT = 0; fb.pathRev = false; }
     fb.onScreen = on;
     if (!on || !fb.playing) continue;
-    fb.t += dt;
-    if (fb.mp) advancePath(fb, dt);
-    const step = Math.floor(fb.t * fb.cfg.fps), n = fb.n;
-    let i;
-    if (fb.cfg.style === 0) i = Math.min(step, n - 1);                       // ONCE
-    else if (fb.cfg.style === 2) { const m = step % (2 * n - 2); i = m < n ? m : 2 * n - 2 - m; }   // PING_PONG
-    else i = step % n;                                                       // LOOP
-    fb.frame = fb.cfg.invert ? n - 1 - i : i;
+    stepFlipbook(fb, dt);
   }
+}
+function stepFlipbook(fb, dt) {
+  fb.t += dt;
+  if (fb.mp) advancePath(fb, dt);
+  const step = Math.floor(fb.t * fb.cfg.fps), n = fb.n;
+  let i;
+  if (fb.cfg.style === 0) i = Math.min(step, n - 1);                       // ONCE
+  else if (fb.cfg.style === 2) { const m = step % (2 * n - 2); i = m < n ? m : 2 * n - 2 - m; }   // PING_PONG
+  else i = step % n;                                                       // LOOP
+  fb.frame = fb.cfg.invert ? n - 1 - i : i;
 }
 
 // ---------- motion path (port of MotionPath::advance / sample and the flip-book draw transform) ----------
