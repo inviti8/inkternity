@@ -1,6 +1,6 @@
 # WEB_EXPORT.md — export a canvas as a stand-alone web reader (PWA)
 
-**Status:** PROPOSED (2026-12-13). Spike done against one real canvas (`aqs_15`); findings in §3.
+**Status:** PROPOSED (2026-12-13, revised same day after review). Spike done against one real canvas (`aqs_15`); findings in §3.
 No shipping code yet. The spike code is throwaway (§10).
 **Owner:** Inkternity client.
 **Related:** [DISTRIBUTION.md](DISTRIBUTION.md) (lists a PWA reader as out of scope; this doc
@@ -78,11 +78,9 @@ What the player showed (plain WebGL2, no dependencies):
 2. **Vectors: ship points, tessellate in the player.** Triangles cost about 20x the points. The
    player needs a port of `BrushTess::smooth_points` + `create_triangles` (about 250 lines,
    deterministic). A test must compare its output with the app's on real strokes.
-3. **Renderer: decide after the second test canvas.** Plain WebGL2 was enough for `aqs_15`
-   because it only uses normal blending. Canvases with the other 25 blend modes, nested
-   isolated groups and mask clips need either a compositing layer written by hand or CanvasKit
-   (Skia's own web build, a few MB, no special headers). The scene format stays
-   renderer-neutral either way.
+3. **Renderer: plain WebGL2.** Decisions 7 and 8 remove blend modes, isolated groups and
+   mask clips from what the player has to draw (blend modes are ignored in the first
+   version), so the Skia web build (CanvasKit) is not needed. The scene format stays renderer-neutral in case that changes.
 4. **Coordinates: hierarchical, not one global double.** The app uses arbitrary-precision
    numbers and has no zoom limit. Doubles relative to one origin run out around 2^35–2^40 of
    total span. The format should give each element a position relative to a nearby anchor so
@@ -92,6 +90,28 @@ What the player showed (plain WebGL2, no dependencies):
    spike. A separate portrait framing per waypoint is a possible later authoring feature.
 6. **Player settings.** Expose quality options (tile detail bias, look-ahead on or off, memory
    cap) so slower devices can trade sharpness for smoothness.
+7. **Advanced static groups are collapsed at export; blend modes are ignored in the first
+   version** (zynx, 2026-12-13). A folder that is not animated is flattened at export, so the
+   player never composites a nested group. Blend modes other than normal are drawn as normal
+   everywhere, with a warning at export; supporting them is a later step. Animated groups
+   (flip-book, parallax, Anim-FX, anything holding a rig or particles) are never collapsed;
+   inside them the player draws with normal blending only. Consequences to accept:
+   - Vector strokes inside a collapsed group become raster at the baked resolution and no
+     longer stay sharp at unlimited zoom. Plain groups are not collapsed, so their vectors
+     stay vector.
+   - Open: whether collapsing rasterises the vectors in the group, or merges only its raster
+     pieces and keeps vectors as vectors where their stacking order allows it.
+   - The export should tell the artist what it collapsed and what it ignored.
+8. **Masks follow the same rule.** A mask on static content is applied during the collapse.
+   A mask inside an animated group is ignored, with a warning at export.
+9. **Rigs and particles are priorities for the first version** (zynx, 2026-12-13), ahead of
+   text, shapes and packaging. Proposed route for both, to be proven by a spike (§8): compile
+   the two runtimes the app already vendors (`deps/dragonbones` core and
+   `deps/timelinefx_legacy`, each about 11k lines of plain C++ with no platform dependencies)
+   into one small single-threaded WebAssembly module that only simulates. Each frame it hands
+   the player vertex and sprite lists, and the player draws them. That keeps web playback
+   identical to the desktop by construction and avoids both a JavaScript port of TimelineFX
+   and a dependency on the DragonBones JavaScript runtime.
 
 ## 5. Element by element
 
@@ -103,8 +123,9 @@ What the player showed (plain WebGL2, no dependencies):
 | Image | Original PNG/JPEG, tiled when large; SVG as paths | Crop is a rectangle in image space |
 | Mypaint raster | Merged tile pyramid per layer (decision 1) | 16-bit source becomes 8-bit, as on screen today |
 | 3D armature | Its baked 1024 px image | Already static |
-| DragonBones rig | The stored DragonBones files, played by the web runtime | The desktop ignores rig blend modes; the web runtime may not. Runtime state unverified |
-| Particles | Open (§8) | Legacy TimelineFX; no known web runtime |
+| DragonBones rig | The stored DragonBones files, simulated by the vendored core in WebAssembly (decision 9) | Fallback: the DragonBones JavaScript runtime, state unverified |
+| Particles | The stored `.eff` library, simulated by the vendored TimelineFX in WebAssembly (decision 9) | Additive sprites over artwork; up to 5000 particles per effect |
+| Advanced static group, masked static content | One tile pyramid (decisions 7, 8) | Vectors inside become raster |
 | Waypoint marker, grid, sketch layers | Not exported | Editor-only |
 
 ## 6. Reader behaviour the player re-implements
@@ -132,8 +153,13 @@ The export has to bake these, or the app has to start storing them:
 
 ## 8. Open questions
 
-- **Particles.** Port the TimelineFX legacy runtime to JS, bake loops to sprite sheets, or
-  leave out of version one.
+- **Runtime spike (rigs + particles).** Does the vendored C++ build to WebAssembly without
+  threads, how big is the module, and does a phone keep frame rate with the test canvas's
+  rigs and five particle effects? Needs the Emscripten SDK locally (a small build; Skia is not
+  involved). Fallbacks if it fails: the DragonBones JavaScript runtime for rigs; baked sprite
+  loops for particles.
+- **Collapse resolution.** What resolution a collapsed group is baked at when it spans a wide
+  zoom range (finest piece, capped, or banded by scale).
 - **Vector level of detail.** A million triangles per frame is fine on a desktop GPU; phones
   need decimated meshes or cached tiles for zoomed-out views.
 - **Tile format.** PNG is lossless and large. WebP or AVIF could cut raster size substantially;
@@ -146,15 +172,22 @@ The export has to bake these, or the app has to start storing them:
 
 ## 9. Proposed milestones
 
-1. **M1 — format + rasters.** Scene format with hierarchical coordinates; per-layer merged
-   tile pyramids; measure size and tile count against the spike numbers.
-2. **M2 — vectors.** Points in the export, tessellation in the player, comparison test.
-3. **M3 — reader behaviour.** Overlay with skins and branches, audio, motion path, tap
-   triggers, letterbox, settings.
-4. **M4 — remaining elements.** Shapes, masks, text, rigs, layer opacity as isolated groups,
-   blend modes. Needs the second test canvas and the renderer decision.
-5. **M5 — packaging.** Manifest, offline cache, icons, export UI in the app, Pintheon test.
-6. **Later.** Particles, per-subscriber protection, portrait framings.
+Revised 2026-12-13 after zynx's review: rigs and particles moved up; blend modes and masks
+replaced by the collapse rule.
+
+1. **S1 — runtime spike.** Rigs and particles through a WebAssembly build of the vendored
+   runtimes, on the test canvas with zynx's two new rigged characters. Decides decision 9.
+2. **M1 — format + rasters + collapse.** Scene format with hierarchical coordinates; per-layer
+   merged tile pyramids; collapse of advanced static groups and static masks, with an export
+   report; measure size and tile count against the spike numbers.
+3. **M2 — rigs and particles.** Productionise whatever S1 proves, including auto and tap
+   triggers and Anim-FX motion paths.
+4. **M3 — vectors.** Points in the export, tessellation in the player, comparison test.
+5. **M4 — reader behaviour.** Overlay with skins and branches, audio, flip-book motion path,
+   letterbox, settings.
+6. **M5 — remaining elements.** Shapes, text, armature image.
+7. **M6 — packaging.** Manifest, offline cache, icons, export UI in the app, Pintheon test.
+8. **Later.** Per-subscriber protection, portrait framings.
 
 ## 10. Spike code (throwaway)
 
