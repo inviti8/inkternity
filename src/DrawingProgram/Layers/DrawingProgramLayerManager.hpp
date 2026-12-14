@@ -111,6 +111,8 @@ class DrawingProgramLayerManager {
         std::vector<CanvasComponentContainer::ObjInfo*> get_flattened_component_list() const;
         std::vector<DrawingProgramLayerListItem*> get_flattened_layer_list();
         std::vector<DrawingProgramLayerListItem*> get_flattened_static_layer_list();
+        // Read-only walk entry for headless tools (inventory / export).
+        DrawingProgramLayerListItem* get_layer_tree_root() { return layerTreeRoot ? &(*layerTreeRoot) : nullptr; }
         void add_undo_place_component(CanvasComponentContainer::ObjInfo* objInfo);
         DrawingProgramLayerManagerGUI listGUI;
 };

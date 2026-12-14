@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Inkternity web reader spike</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #222; }
+  canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
+  #hud { position: fixed; left: 8px; top: 8px; font: 12px/1.35 ui-monospace, Consolas, monospace;
+         color: #fff; background: rgba(0,0,0,.55); padding: 6px 8px; border-radius: 4px;
+         white-space: pre; pointer-events: none; }
+  #mask { position: fixed; pointer-events: none; box-shadow: 0 0 0 200vmax #000; transition: opacity .25s; }
+  #cover { position: fixed; inset: 0; background: #000; color: #aaa; display: flex; align-items: center;
+           justify-content: center; font: 16px system-ui, sans-serif; z-index: 5; }
+  #hud, #nav { z-index: 3; }
+  #nav { position: fixed; left: 0; right: 0; bottom: 14px; display: flex; gap: 10px; justify-content: center; }
+  #nav button { font: 16px system-ui, sans-serif; padding: 10px 18px; border-radius: 8px; border: 0;
+                background: rgba(0,0,0,.6); color: #fff; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="mask"></div>
+<div id="cover">Loading…</div>
+<div id="hud">loading…</div>
+<div id="nav"><button id="back">◀ Back</button><button id="next">Next ▶</button><button id="frame">Frame</button></div>
+<script>
+  addEventListener('error', e => { document.getElementById('cover')?.remove();
+    document.getElementById('hud').textContent = 'ERROR: ' + e.message + ' @' + e.lineno; });
+  addEventListener('unhandledrejection', e => { document.getElementById('hud').textContent = 'ERROR: ' + e.reason; });
+</script>
+<script src="player.js"></script>
+</body>
+</html>

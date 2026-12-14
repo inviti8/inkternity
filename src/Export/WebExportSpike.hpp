@@ -1,0 +1,15 @@
+#pragma once
+// SPIKE (web export scoping). Throwaway: dumps a loaded canvas as a folder of
+// web-ready data (scene.json + raster tile pyramids + vector meshes) so a small
+// browser player can be measured against a real canvas. Not a shipping format.
+#include <filesystem>
+#include <functional>
+#include <string>
+
+class World;
+
+namespace WebExportSpike {
+// Returns false on failure. `log` receives progress + the size summary.
+bool export_world(World& world, const std::filesystem::path& outDir,
+                  const std::function<void(const std::string&)>& log);
+}

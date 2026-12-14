@@ -23,6 +23,16 @@
 #include "../CanvasComponents/CanvasComponentContainer.hpp"
 #include "../CanvasComponents/CanvasComponentType.hpp"
 #include "../CanvasComponents/WaypointCanvasComponent.hpp"
+#include "../CanvasComponents/BrushStrokeCanvasComponent.hpp"
+#include "../CanvasComponents/VectorGroupCanvasComponent.hpp"
+#include "../CanvasComponents/MyPaintLayerCanvasComponent.hpp"
+#include "../DrawingProgram/Layers/DrawingProgramLayerListItem.hpp"
+#include "../DrawingProgram/Layers/DrawingProgramLayerFolder.hpp"
+#include "../DrawingProgram/Layers/DrawingProgramLayer.hpp"
+#include "../ResourceManager.hpp"
+#include "../Export/WebExportSpike.hpp"
+#include <cmath>
+#include <map>
 #include "../Waypoints/WaypointGraph.hpp"
 #include "../Waypoints/Waypoint.hpp"
 #include "../Waypoints/Edge.hpp"
@@ -758,6 +768,253 @@ int run_repair_waypoints(const std::filesystem::path& inPath,
     return 0;
 }
 
+
+// SPIKE (web export scoping, read-only): headlessly load a canvas and report what
+// it actually uses - layer tree with compositing/animation settings, element counts
+// per type, vector point totals, raster sizes, scale range, resources, waypoints.
+namespace {
+const char* inv_type_name(CanvasComponentType t) {
+    switch (t) {
+        case CanvasComponentType::BRUSHSTROKE:  return "stroke";
+        case CanvasComponentType::RECTANGLE:    return "rect";
+        case CanvasComponentType::ELLIPSE:      return "ellipse";
+        case CanvasComponentType::TEXTBOX:      return "text";
+        case CanvasComponentType::IMAGE:        return "image";
+        case CanvasComponentType::MYPAINTLAYER: return "mypaint";
+        case CanvasComponentType::WAYPOINT:     return "waypointMarker";
+        case CanvasComponentType::PARTICLE:     return "particle";
+        case CanvasComponentType::ARMATURE:     return "armature";
+        case CanvasComponentType::VECTORGROUP:  return "vectorGroup";
+        case CanvasComponentType::SKELETAL:     return "skeletal";
+    }
+    return "?";
+}
+double inv_log2(const WorldScalar& s) {
+    const double d = static_cast<double>(s);
+    return d > 0.0 ? std::log2(d) : 0.0;
+}
+struct InvTotals {
+    std::map<std::string, uint64_t> typeCount;
+    std::map<int, uint64_t> blendUse;          // layers+folders per blend mode
+    uint64_t strokePoints = 0, groupSubStrokes = 0, groupPoints = 0;
+    uint64_t translucentStrokes = 0, masks = 0;
+    uint64_t mypaintTiles = 0, mypaintPixels = 0, mypaintMaxSide = 0;
+    uint64_t layers = 0, folders = 0, hidden = 0, sketch = 0, alphaLayers = 0;
+    uint64_t flipbooks = 0, parallaxGroups = 0, parallaxLayers = 0, animFx = 0, motionPaths = 0;
+    int maxDepth = 0;
+    double minLog2 = 1e300, maxLog2 = -1e300;
+};
+void inv_walk(DrawingProgramLayerListItem& item, int depth, std::ostream& r, InvTotals& t) {
+    const std::string ind(static_cast<size_t>(depth) * 2, ' ');
+    t.maxDepth = std::max(t.maxDepth, depth);
+    const int blend = static_cast<int>(item.get_blend_mode());
+    if (depth > 0) {
+        t.blendUse[blend]++;
+        if (!item.get_visible()) t.hidden++;
+        if (item.get_alpha() < 1.0f) t.alphaLayers++;
+        if (item.get_kind() == LayerKind::SKETCH) t.sketch++;
+    }
+    r << ind << (item.is_folder() ? "[folder] " : "[layer]  ") << '"' << item.get_name() << '"'
+      << " kind=" << static_cast<int>(item.get_kind())
+      << " vis=" << item.get_visible() << " alpha=" << item.get_alpha() << " blend=" << blend;
+    if (item.is_flipbook_group()) {
+        t.flipbooks++;
+        r << " FLIPBOOK(fps=" << item.get_flipbook_fps()
+          << " style=" << static_cast<int>(item.get_flipbook_play_style())
+          << " trigger=" << static_cast<int>(item.get_flipbook_trigger_mode())
+          << " invert=" << item.get_flipbook_invert()
+          << " minPx=" << item.get_auto_trigger_min_screen_px() << ")";
+    }
+    if (item.is_parallax_group()) { t.parallaxGroups++; r << " PARALLAXGROUP"; }
+    if (item.get_parallax_depth() != 0.0f) { t.parallaxLayers++; r << " parallaxDepth=" << item.get_parallax_depth(); }
+    if (item.is_anim_fx_group()) { t.animFx++; r << " ANIMFX"; }
+    if (item.has_motion_path()) { t.motionPaths++; r << " MOTIONPATH"; }
+
+    if (item.is_folder()) {
+        t.folders++;
+        r << "\n";
+        for (auto& c : *item.get_folder().folderList) inv_walk(*c.obj, depth + 1, r, t);
+        return;
+    }
+    t.layers++;
+    std::map<std::string, uint64_t> local;
+    uint64_t pts = 0, tiles = 0;
+    double lo = 1e300, hi = -1e300;
+    for (auto& ci : *item.get_layer().components) {
+        auto& cont = *ci.obj;
+        auto& comp = cont.get_comp();
+        const auto type = comp.get_type();
+        local[inv_type_name(type)]++;
+        t.typeCount[inv_type_name(type)]++;
+        if (comp.is_mask()) t.masks++;
+        if (type != CanvasComponentType::WAYPOINT) {
+            const double l = inv_log2(cont.coords.inverseScale);
+            lo = std::min(lo, l); hi = std::max(hi, l);
+        }
+        if (type == CanvasComponentType::BRUSHSTROKE) {
+            auto& b = static_cast<BrushStrokeCanvasComponent&>(comp);
+            pts += b.d.points->size(); t.strokePoints += b.d.points->size();
+            if (b.d.color.w() < 1.0f) t.translucentStrokes++;
+        } else if (type == CanvasComponentType::VECTORGROUP) {
+            auto& g = static_cast<VectorGroupCanvasComponent&>(comp);
+            t.groupSubStrokes += g.d.subStrokes.size();
+            for (auto& s : g.d.subStrokes) {
+                pts += s.points->size(); t.groupPoints += s.points->size();
+                if (s.color.w() < 1.0f) t.translucentStrokes++;
+            }
+        }
+#ifdef HVYM_HAS_LIBMYPAINT
+        else if (type == CanvasComponentType::MYPAINTLAYER) {
+            auto& mp = static_cast<MyPaintLayerCanvasComponent&>(comp);
+            const auto n = mp.surface().allocated_tile_count();
+            const auto b = mp.surface().allocated_tile_bounds_px();
+            tiles += n; t.mypaintTiles += n;
+            if (!b.empty()) {
+                t.mypaintPixels += static_cast<uint64_t>(b.w) * static_cast<uint64_t>(b.h);
+                t.mypaintMaxSide = std::max<uint64_t>(t.mypaintMaxSide, static_cast<uint64_t>(std::max(b.w, b.h)));
+            }
+        }
+#endif
+    }
+    for (auto& [k, v] : local) r << " " << k << "=" << v;
+    if (pts) r << " points=" << pts;
+    if (tiles) r << " tiles=" << tiles;
+    if (hi >= lo) {
+        r << " log2scale=[" << lo << "," << hi << "]";
+        t.minLog2 = std::min(t.minLog2, lo); t.maxLog2 = std::max(t.maxLog2, hi);
+    }
+    r << "\n";
+}
+}  // namespace
+
+int run_canvas_inventory(const std::filesystem::path& inPath,
+                         const std::filesystem::path& reportPath) {
+    early_log("canvas-inventory: in=" + inPath.string());
+    if (!std::filesystem::exists(inPath)) { early_log("input missing"); return 1; }
+    switch_cwd();
+    if (!SDL_Init(SDL_INIT_EVENTS)) { early_log(std::string("SDL_Init failed: ") + SDL_GetError()); return 1; }
+    static std::string icudt;
+    { UErrorCode uerr = U_ZERO_ERROR;
+      try { icudt = read_file_to_string("data/icudt77l-small.dat");
+            udata_setCommonData(static_cast<void*>(icudt.data()), &uerr); } catch (...) {} }
+    CustomEvents::init();
+    auto configPath = resolve_config_path();
+    if (configPath.empty()) { early_log("no config path"); SDL_Quit(); return 1; }
+    std::error_code lec; std::filesystem::create_directories(configPath / "logs", lec);
+    std::ofstream logFileStream(configPath / "logs" / "canvas-inventory.log", std::ios::out | std::ios::trunc);
+    Logger::get().add_log("INFO",       [](const std::string&) {});
+    Logger::get().add_log("USERINFO",   [](const std::string&) {});
+    Logger::get().add_log("WORLDFATAL", [](const std::string&) {});
+    Logger::get().add_log("FATAL",      [](const std::string& t){ std::cerr << "[FATAL] " << t << std::endl; });
+
+    std::unique_ptr<MainProgram> m;
+    try { m = build_headless_main(configPath, &logFileStream); }
+    catch (const std::exception& e) { early_log(std::string("headless main failed: ") + e.what()); SDL_Quit(); return 1; }
+
+    World::recoveryLoad = true;
+    std::shared_ptr<World> world;
+    try {
+        CustomEvents::OpenInfiniPaintFileEvent openFile{};
+        openFile.isClient = false; openFile.filePathSource = inPath;
+        world = std::make_shared<World>(*m, openFile);
+        m->worlds.emplace_back(world); m->world = world;
+    } catch (const std::exception& e) { early_log(std::string("load failed: ") + e.what()); World::recoveryLoad = false; SDL_Quit(); return 1; }
+    World::recoveryLoad = false;
+
+    std::ofstream r(reportPath, std::ios::out | std::ios::trunc);
+    InvTotals t;
+    r << "=== LAYER TREE (top of list draws on top) ===\n";
+    if (auto* root = world->drawProg.layerMan.get_layer_tree_root()) inv_walk(*root, 0, r, t);
+
+    r << "=== TOTALS ===\n";
+    r << "  folders=" << t.folders << " layers=" << t.layers << " maxDepth=" << t.maxDepth
+      << " hidden=" << t.hidden << " sketchKind=" << t.sketch << " alpha<1=" << t.alphaLayers << "\n";
+    r << "  flipbooks=" << t.flipbooks << " parallaxGroups=" << t.parallaxGroups
+      << " parallaxLayers=" << t.parallaxLayers << " animFx=" << t.animFx << " motionPaths=" << t.motionPaths << "\n";
+    r << "  blend mode use (layers+folders):";
+    for (auto& [k, v] : t.blendUse) r << " " << k << "x" << v;
+    r << "\n  elements:";
+    for (auto& [k, v] : t.typeCount) r << " " << k << "=" << v;
+    r << "\n  masks=" << t.masks << " translucentStrokes=" << t.translucentStrokes << "\n";
+    r << "  strokePoints=" << t.strokePoints << " groupSubStrokes=" << t.groupSubStrokes
+      << " groupPoints=" << t.groupPoints << "\n";
+    r << "  mypaintTiles=" << t.mypaintTiles << " mypaintBoundsPixels=" << t.mypaintPixels
+      << " mypaintMaxSidePx=" << t.mypaintMaxSide << "\n";
+    if (t.maxLog2 >= t.minLog2)
+        r << "  element log2(inverseScale) range=[" << t.minLog2 << "," << t.maxLog2
+          << "] span=" << (t.maxLog2 - t.minLog2) << " (zoom factor 2^span)\n";
+
+    r << "=== RESOURCES ===\n";
+    uint64_t resBytes = 0;
+    if (world->drawData.rMan) {
+        for (auto& res : world->drawData.rMan->resource_list()) {
+            const uint64_t n = res->data ? res->data->size() : 0;
+            resBytes += n;
+            r << "  " << n << " bytes  \"" << res->name << "\"\n";
+        }
+    }
+    r << "  totalBytes=" << resBytes << "\n";
+
+    r << "=== WAYPOINTS ===\n";
+    if (world->wpGraph.get_nodes()) {
+        int i = 0;
+        for (auto& info : *world->wpGraph.get_nodes()) {
+            const auto ws = info.obj->get_window_size();
+            r << "  [" << i++ << "] log2scale=" << inv_log2(info.obj->get_coords().inverseScale)
+              << " rot=" << info.obj->get_coords().rotation
+              << " window=" << ws.x() << "x" << ws.y()
+              << " transition=" << info.obj->is_transition()
+              << " skin=" << info.obj->has_skin() << "\n";
+        }
+    }
+    r.close();
+    early_log("canvas-inventory written to " + reportPath.string());
+    m->worlds.clear(); m->world.reset(); world.reset(); m.reset();
+    SDL_Quit();
+    return 0;
+}
+
+int run_web_export_spike(const std::filesystem::path& inPath,
+                         const std::filesystem::path& outDir) {
+    early_log("web-export-spike: in=" + inPath.string());
+    if (!std::filesystem::exists(inPath)) { early_log("input missing"); return 1; }
+    switch_cwd();
+    if (!SDL_Init(SDL_INIT_EVENTS)) { early_log(std::string("SDL_Init failed: ") + SDL_GetError()); return 1; }
+    static std::string icudt;
+    { UErrorCode uerr = U_ZERO_ERROR;
+      try { icudt = read_file_to_string("data/icudt77l-small.dat");
+            udata_setCommonData(static_cast<void*>(icudt.data()), &uerr); } catch (...) {} }
+    CustomEvents::init();
+    auto configPath = resolve_config_path();
+    if (configPath.empty()) { early_log("no config path"); SDL_Quit(); return 1; }
+    std::error_code lec; std::filesystem::create_directories(configPath / "logs", lec);
+    std::ofstream logFileStream(configPath / "logs" / "web-export-spike.log", std::ios::out | std::ios::trunc);
+    Logger::get().add_log("INFO",       [](const std::string&) {});
+    Logger::get().add_log("USERINFO",   [](const std::string&) {});
+    Logger::get().add_log("WORLDFATAL", [](const std::string&) {});
+    Logger::get().add_log("FATAL",      [](const std::string& t){ std::cerr << "[FATAL] " << t << std::endl; });
+
+    std::unique_ptr<MainProgram> m;
+    try { m = build_headless_main(configPath, &logFileStream); }
+    catch (const std::exception& e) { early_log(std::string("headless main failed: ") + e.what()); SDL_Quit(); return 1; }
+
+    World::recoveryLoad = true;
+    std::shared_ptr<World> world;
+    try {
+        CustomEvents::OpenInfiniPaintFileEvent openFile{};
+        openFile.isClient = false; openFile.filePathSource = inPath;
+        world = std::make_shared<World>(*m, openFile);
+        m->worlds.emplace_back(world); m->world = world;
+    } catch (const std::exception& e) { early_log(std::string("load failed: ") + e.what()); World::recoveryLoad = false; SDL_Quit(); return 1; }
+    World::recoveryLoad = false;
+
+    const bool ok = WebExportSpike::export_world(*world, outDir, [](const std::string& t){ early_log(t); });
+    early_log(ok ? "web-export-spike written to " + outDir.string() : std::string("web-export-spike FAILED"));
+    m->worlds.clear(); m->world.reset(); world.reset(); m.reset();
+    SDL_Quit();
+    return ok ? 0 : 1;
+}
+
 }  // anonymous namespace
 
 std::optional<int> dispatch(int argc, char** argv) {
@@ -786,6 +1043,16 @@ std::optional<int> dispatch(int argc, char** argv) {
         }
         return run_waypoint_report(std::filesystem::path(argv[2]),
                                    std::filesystem::path(argv[3]));
+    }
+
+    if (cmd == "--canvas-inventory") {
+        if (argc < 4) { early_log("usage: --canvas-inventory <in-canvas> <out-report.txt>"); return 1; }
+        return run_canvas_inventory(std::filesystem::path(argv[2]), std::filesystem::path(argv[3]));
+    }
+
+    if (cmd == "--web-export-spike") {
+        if (argc < 4) { early_log("usage: --web-export-spike <in-canvas> <out-dir>"); return 1; }
+        return run_web_export_spike(std::filesystem::path(argv[2]), std::filesystem::path(argv[3]));
     }
 
     if (cmd == "--repair-waypoints") {
