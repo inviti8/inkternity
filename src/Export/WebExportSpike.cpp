@@ -25,6 +25,8 @@
 #include <include/core/SkBitmap.h>
 #include <include/core/SkCanvas.h>
 #include <include/core/SkMatrix.h>
+#include <include/core/SkPath.h>
+#include <include/pathops/SkPathOps.h>
 #include <include/core/SkRect.h>
 #include <include/core/SkImage.h>
 #include <include/core/SkImageInfo.h>
@@ -66,6 +68,9 @@ struct Stats {
     // Per-layer raster merge (WEB_EXPORT.md M1).
     uint64_t rasterPieces = 0, rasterOutputs = 0, mergedRuns = 0, mergedPieces = 0, resampledPieces = 0;
     uint64_t mergeSplitsScale = 0, mergeSplitsRotation = 0, mergeSplitsMemory = 0;
+    // Layer masks (WEB_EXPORT.md decision 8).
+    uint64_t maskedLayers = 0, maskedPieces = 0, maskNotAppliedElements = 0, masksIgnoredAnimated = 0;
+    std::vector<std::string> notes;     // what the artist should be told
     uint64_t skipped = 0;
 };
 
@@ -183,11 +188,18 @@ json export_single_piece(RasterPiece& piece, const std::filesystem::path& dir,
 // its pixels and coarser ones are scaled up (by at most MERGE_MAX_RATIO). Every
 // level is rendered straight from the pieces, tile by tile, so nothing the size of
 // the whole layer is ever held in memory. Fully empty tiles are skipped.
+// A layer's mask shapes, each in its own element space.
+struct MaskShape {
+    SkPath path;
+    double x = 0, y = 0, s = 1, r = 0;
+    bool inverted = false;
+};
+
 constexpr double MERGE_MAX_RATIO = 2.0;          // coarsest : finest pixel size within one merge
 constexpr double MERGE_MAX_PIXELS = 300e6;       // source pixels held at once (about 1.2 GB)
 
 json export_merged_run(std::vector<RasterPiece>& run, const std::filesystem::path& dir,
-                       const std::string& prefix, Stats& st) {
+                       const std::string& prefix, Stats& st, const std::vector<MaskShape>& masks) {
     json j;
     size_t bi = 0;
     for (size_t i = 1; i < run.size(); ++i) if (run[i].s < run[bi].s) bi = i;
@@ -218,6 +230,24 @@ json export_merged_run(std::vector<RasterPiece>& run, const std::filesystem::pat
         placed.push_back(Placed{std::move(img), m, dst});
     }
     if (placed.empty() || all.isEmpty()) return j;
+
+    // The layer's mask, moved into merged space. Same rule as the app
+    // (DrawingProgramCache::apply_layer_mask_clip): keep the union of the normal
+    // shapes, then cut each inverted shape out.
+    SkPath keep;
+    bool haveKeep = false;
+    std::vector<SkPath> holes;
+    for (const MaskShape& ms : masks) {
+        const double k = ms.s / bs, dr = ms.r - br;
+        const double dx = (ms.x - bx) / bs, dy = (ms.y - by) / bs;
+        SkMatrix m = SkMatrix::Translate(static_cast<float>(cb * dx - sb * dy), static_cast<float>(sb * dx + cb * dy));
+        m.preRotate(static_cast<float>(dr * 180.0 / 3.14159265358979323846));
+        m.preScale(static_cast<float>(k), static_cast<float>(k));
+        SkPath moved = ms.path.makeTransform(m);
+        if (ms.inverted) holes.push_back(std::move(moved));
+        else if (!haveKeep) { keep = std::move(moved); haveKeep = true; }
+        else Op(keep, moved, kUnion_SkPathOp, &keep);
+    }
 
     const int X0 = static_cast<int>(std::floor(all.fLeft)), Y0 = static_cast<int>(std::floor(all.fTop));
     const int W = static_cast<int>(std::ceil(all.fRight)) - X0, H = static_cast<int>(std::ceil(all.fBottom)) - Y0;
@@ -251,6 +281,8 @@ json export_merged_run(std::vector<RasterPiece>& run, const std::filesystem::pat
                     tile.eraseARGB(0, 0, 0, 0);
                     SkCanvas canvas(tile);
                     canvas.translate(-foot.fLeft, -foot.fTop);
+                    if (haveKeep) canvas.clipPath(keep, SkClipOp::kIntersect, true);
+                    for (const SkPath& hole : holes) canvas.clipPath(hole, SkClipOp::kDifference, true);
                     for (auto& pl : placed) {
                         if (!SkRect::Intersects(pl.dst, foot)) continue;
                         canvas.save();
@@ -380,6 +412,7 @@ std::string export_runtime_resource(Ctx& cx, const NetworkingObjects::NetObjID& 
 
 json export_component(Ctx& cx, CanvasComponentContainer& cont) {
     auto& comp = cont.get_comp();
+    if (comp.is_mask()) return json{};   // a mask shapes its layer; it is not content
     const auto type = comp.get_type();
     json j;
     const std::string id = "c" + std::to_string(cx.nextId++);
@@ -511,15 +544,36 @@ json export_component(Ctx& cx, CanvasComponentContainer& cont) {
 // stroke, an image, a rig) ends the merge, so stacking is never changed. A merge is
 // also ended when the next piece differs too much in pixel size, is rotated
 // differently, or would exceed the memory budget.
-void export_layer_components(Ctx& cx, DrawingProgramLayerListItem& item, json& comps) {
+void export_layer_components(Ctx& cx, DrawingProgramLayerListItem& item, json& comps, bool animated) {
+    // Mask shapes clip the whole layer. On static content they are baked into the
+    // painted pieces; inside an animated group they are ignored (decision 8).
+    std::vector<MaskShape> masks;
+    for (auto& ci : *item.get_layer().components) {
+        auto& comp = ci.obj->get_comp();
+        if (!comp.is_mask()) continue;
+        std::optional<SkPath> path = comp.get_mask_path();
+        if (!path.has_value() || path->isEmpty()) continue;
+        const json xf = xf_to_json(ci.obj->coords, cx.ref);
+        masks.push_back(MaskShape{*path, xf["x"], xf["y"], xf["s"], xf["r"], comp.is_mask_inverted()});
+    }
+    if (!masks.empty() && animated) {
+        cx.st.masksIgnoredAnimated++;
+        cx.st.notes.push_back("mask ignored on layer \"" + item.get_name() + "\": it is inside an animated group");
+        masks.clear();
+    }
+    uint64_t maskedHere = 0, notMaskedHere = 0;
 #ifdef HVYM_HAS_LIBMYPAINT
     std::vector<RasterPiece> run;
     double runMin = 0, runMax = 0, runPixels = 0;
     auto flush = [&]() {
         if (run.empty()) return;
         const std::string id = "c" + std::to_string(cx.nextId++);
-        json j = run.size() == 1 ? export_single_piece(run[0], cx.outDir / "tiles", id, cx.st)
-                                 : export_merged_run(run, cx.outDir / "tiles", id, cx.st);
+        maskedHere += masks.empty() ? 0 : run.size();
+        // A masked layer always goes through the merge path, even for one piece,
+        // because that is where the mask is applied.
+        json j = (run.size() == 1 && masks.empty())
+                     ? export_single_piece(run[0], cx.outDir / "tiles", id, cx.st)
+                     : export_merged_run(run, cx.outDir / "tiles", id, cx.st, masks);
         if (!j.is_null() && !j.empty()) comps.push_back(std::move(j));
         run.clear();
         runPixels = 0;
@@ -558,14 +612,25 @@ void export_layer_components(Ctx& cx, DrawingProgramLayerListItem& item, json& c
         flush();
 #endif
         json c = export_component(cx, *ci.obj);
-        if (!c.is_null() && !c.empty()) comps.push_back(std::move(c));
+        if (!c.is_null() && !c.empty()) {
+            if (!masks.empty()) notMaskedHere++;
+            comps.push_back(std::move(c));
+        }
     }
 #ifdef HVYM_HAS_LIBMYPAINT
     flush();
 #endif
+    if (!masks.empty()) {
+        cx.st.maskedLayers++;
+        cx.st.maskedPieces += maskedHere;
+        cx.st.maskNotAppliedElements += notMaskedHere;
+        if (notMaskedHere)
+            cx.st.notes.push_back("mask on layer \"" + item.get_name() + "\" was applied to its painted pieces but NOT to " +
+                                  std::to_string(notMaskedHere) + " other element(s) (strokes, images, rigs): not supported yet");
+    }
 }
 
-json export_item(Ctx& cx, DrawingProgramLayerListItem& item) {
+json export_item(Ctx& cx, DrawingProgramLayerListItem& item, bool animated = false) {
     json j;
     j["name"] = item.get_name();
     j["visible"] = item.get_visible();
@@ -607,13 +672,15 @@ json export_item(Ctx& cx, DrawingProgramLayerListItem& item) {
     }
     if (item.is_folder()) {
         json kids = json::array();
-        for (auto& c : *item.get_folder().folderList) kids.push_back(export_item(cx, *c.obj));
+        const bool kidsAnimated = animated || item.is_flipbook_group() || item.is_parallax_group() ||
+                                  item.is_anim_fx_group() || item.get_motion_path() != nullptr;
+        for (auto& c : *item.get_folder().folderList) kids.push_back(export_item(cx, *c.obj, kidsAnimated));
         j["children"] = std::move(kids);
     } else {
         json comps = json::array();
         // Reader mode never shows SKETCH layers; don't ship their content.
         if (item.get_kind() != LayerKind::SKETCH) {
-            export_layer_components(cx, item, comps);
+            export_layer_components(cx, item, comps, animated);
         }
         j["components"] = std::move(comps);
     }
@@ -723,6 +790,10 @@ bool export_world(World& world, const std::filesystem::path& outDir,
         " merges covering " + std::to_string(s.mergedPieces) + " pieces, " + std::to_string(s.resampledPieces) +
         " pieces resampled); merges ended by pixel-size difference " + std::to_string(s.mergeSplitsScale) +
         ", rotation " + std::to_string(s.mergeSplitsRotation) + ", memory budget " + std::to_string(s.mergeSplitsMemory));
+    log("masks: " + std::to_string(s.maskedLayers) + " masked layer(s) baked into " + std::to_string(s.maskedPieces) +
+        " painted piece(s); not applied to " + std::to_string(s.maskNotAppliedElements) + " other element(s); ignored in animated groups: " +
+        std::to_string(s.masksIgnoredAnimated));
+    for (const std::string& n : s.notes) log("note: " + n);
     log("mesh: " + std::to_string(s.meshFiles) + " files, " + std::to_string(s.meshTris) + " triangles, " +
         mb(s.meshBytes) + " (from " + std::to_string(s.sourcePoints) + " source points = " +
         mb(s.sourcePoints * 12) + " as raw points)");
