@@ -11,5 +11,5 @@ class World;
 namespace WebExportSpike {
 // Returns false on failure. `log` receives progress + the size summary.
 bool export_world(World& world, const std::filesystem::path& outDir,
-                  const std::function<void(const std::string&)>& log);
+                  const std::function<void(const std::string&)>& log, bool mergeRasters = true);
 }

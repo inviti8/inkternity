@@ -975,7 +975,7 @@ int run_canvas_inventory(const std::filesystem::path& inPath,
 }
 
 int run_web_export_spike(const std::filesystem::path& inPath,
-                         const std::filesystem::path& outDir) {
+                         const std::filesystem::path& outDir, bool mergeRasters) {
     early_log("web-export-spike: in=" + inPath.string());
     if (!std::filesystem::exists(inPath)) { early_log("input missing"); return 1; }
     switch_cwd();
@@ -1008,7 +1008,7 @@ int run_web_export_spike(const std::filesystem::path& inPath,
     } catch (const std::exception& e) { early_log(std::string("load failed: ") + e.what()); World::recoveryLoad = false; SDL_Quit(); return 1; }
     World::recoveryLoad = false;
 
-    const bool ok = WebExportSpike::export_world(*world, outDir, [](const std::string& t){ early_log(t); });
+    const bool ok = WebExportSpike::export_world(*world, outDir, [](const std::string& t){ early_log(t); }, mergeRasters);
     early_log(ok ? "web-export-spike written to " + outDir.string() : std::string("web-export-spike FAILED"));
     m->worlds.clear(); m->world.reset(); world.reset(); m.reset();
     SDL_Quit();
@@ -1051,8 +1051,12 @@ std::optional<int> dispatch(int argc, char** argv) {
     }
 
     if (cmd == "--web-export-spike") {
-        if (argc < 4) { early_log("usage: --web-export-spike <in-canvas> <out-dir>"); return 1; }
-        return run_web_export_spike(std::filesystem::path(argv[2]), std::filesystem::path(argv[3]));
+        if (argc < 4) { early_log("usage: --web-export-spike <in-canvas> <out-dir> [no-merge]"); return 1; }
+        // Absolute paths: the headless start-up changes the working directory.
+        std::error_code aec;
+        const bool merge = !(argc >= 5 && std::string(argv[4]) == "no-merge");
+        return run_web_export_spike(std::filesystem::absolute(std::filesystem::path(argv[2]), aec),
+                                    std::filesystem::absolute(std::filesystem::path(argv[3]), aec), merge);
     }
 
     if (cmd == "--repair-waypoints") {

@@ -124,8 +124,12 @@ instead of painting. The player uploads those to WebGL.
    - Vector strokes inside a collapsed group become raster at the baked resolution and no
      longer stay sharp at unlimited zoom. Plain groups are not collapsed, so their vectors
      stay vector.
-   - Open: whether collapsing rasterises the vectors in the group, or merges only its raster
-     pieces and keeps vectors as vectors where their stacking order allows it.
+   - Collapsing rasterises the vectors in the group (zynx, 2026-12-13). Raster is also the
+     cheaper thing to draw, so there is no performance reason to keep them.
+   - Exception: a group whose vectors span a wide zoom range cannot be baked at one
+     resolution without either an enormous image or blur when zoomed in. The export warns,
+     leaves that group un-collapsed and ignores its blend mode or mask. (The threshold is
+     part of "Collapse resolution", §8.)
    - The export should tell the artist what it collapsed and what it ignored.
 8. **Masks follow the same rule.** A mask on static content is applied during the collapse.
    A mask inside an animated group is ignored, with a warning at export.
@@ -148,7 +152,7 @@ instead of painting. The player uploads those to WebGL.
 | Text | Glyph outlines at export | Removes the font dependency; colour emoji need a raster fallback |
 | Image | Original PNG/JPEG, tiled when large; SVG as paths | Crop is a rectangle in image space |
 | Mypaint raster | Merged tile pyramid per layer (decision 1) | 16-bit source becomes 8-bit, as on screen today |
-| 3D armature | Its baked 1024 px image | Already static |
+| 3D armature | Not exported | A drawing reference, not content (zynx, 2026-12-13) |
 | DragonBones rig | The stored DragonBones files, simulated by the vendored core in WebAssembly (decision 9) | Fallback: the DragonBones JavaScript runtime, state unverified |
 | Particles | The stored `.eff` library, simulated by the vendored TimelineFX in WebAssembly (decision 9) | Additive sprites over artwork; up to 5000 particles per effect |
 | Advanced static group, masked static content | One tile pyramid (decisions 7, 8) | Vectors inside become raster |
@@ -208,7 +212,8 @@ replaced by the collapse rule.
 4. **M3 — vectors.** Points in the export, tessellation in the player, comparison test.
 5. **M4 — reader behaviour.** Overlay with skins and branches, audio, flip-book motion path,
    letterbox, settings.
-6. **M5 — remaining elements.** Shapes, text, armature image.
+6. **M5 — remaining elements.** Shapes, text. (3D armatures are reference elements and are
+   left out of the export.)
 7. **M6 — packaging.** Manifest, offline cache, icons, export UI in the app, Pintheon test.
 8. **Later.** Per-subscriber protection, portrait framings.
 

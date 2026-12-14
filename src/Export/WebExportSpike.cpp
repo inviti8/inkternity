@@ -23,6 +23,9 @@
 #include "../Waypoints/Edge.hpp"
 
 #include <include/core/SkBitmap.h>
+#include <include/core/SkCanvas.h>
+#include <include/core/SkMatrix.h>
+#include <include/core/SkRect.h>
 #include <include/core/SkImage.h>
 #include <include/core/SkImageInfo.h>
 #include <include/core/SkPixmap.h>
@@ -59,6 +62,9 @@ struct Stats {
     uint64_t meshFiles = 0, meshBytes = 0, meshTris = 0, sourcePoints = 0;
     uint64_t imageBytes = 0, skinBytes = 0;
     uint64_t rigs = 0, effects = 0, runtimeBytes = 0;
+    // Per-layer raster merge (WEB_EXPORT.md M1).
+    uint64_t rasterPieces = 0, rasterOutputs = 0, mergedRuns = 0, mergedPieces = 0, resampledPieces = 0;
+    uint64_t mergeSplitsScale = 0, mergeSplitsRotation = 0, mergeSplitsMemory = 0;
     uint64_t skipped = 0;
 };
 
@@ -118,23 +124,36 @@ json write_level_tiles(const SkBitmap& bmp, const std::filesystem::path& dir,
 }
 
 #ifdef HVYM_HAS_LIBMYPAINT
-json export_mypaint(MyPaintLayerCanvasComponent& mp, const std::filesystem::path& dir,
-                    const std::string& prefix, Stats& st) {
-    json j;
-    const auto b = mp.surface().allocated_tile_bounds_px();
-    if (b.empty()) return j;
+// One painted piece (a MYPAINTLAYER element) composited to a premultiplied bitmap.
+struct RasterPiece {
     SkBitmap bmp;
+    int bx = 0, by = 0;              // bitmap origin in the piece's own pixel space
+    double x = 0, y = 0, s = 1, r = 0;   // the piece's space in W (see xf_to_json)
+};
+
+bool composite_piece(MyPaintLayerCanvasComponent& mp, RasterPiece& out) {
+    const auto b = mp.surface().allocated_tile_bounds_px();
+    if (b.empty()) return false;
     // Premultiplied so the box-filter downsample below doesn't bleed colour out
     // of transparent texels; the PNG encoder writes it back unpremultiplied.
     SkBitmap unpremul;
     if (!unpremul.tryAllocPixels(SkImageInfo::Make(b.w, b.h, kRGBA_8888_SkColorType, kUnpremul_SkAlphaType)))
-        return j;
+        return false;
     unpremul.eraseARGB(0, 0, 0, 0);
     mp.surface().composite_to_bitmap(unpremul, b.x, b.y);
-    if (!bmp.tryAllocPixels(SkImageInfo::Make(b.w, b.h, kRGBA_8888_SkColorType, kPremul_SkAlphaType)))
-        return j;
-    if (!unpremul.readPixels(bmp.pixmap())) return j;
-    unpremul.reset();
+    if (!out.bmp.tryAllocPixels(SkImageInfo::Make(b.w, b.h, kRGBA_8888_SkColorType, kPremul_SkAlphaType)))
+        return false;
+    if (!unpremul.readPixels(out.bmp.pixmap())) return false;
+    out.bx = b.x; out.by = b.y;
+    return true;
+}
+
+// A single piece: its own tile pyramid, pixels untouched at level 0.
+json export_single_piece(RasterPiece& piece, const std::filesystem::path& dir,
+                         const std::string& prefix, Stats& st) {
+    json j;
+    SkBitmap bmp = std::move(piece.bmp);
+    struct { int x, y, w, h; } b{piece.bx, piece.by, bmp.width(), bmp.height()};
 
     st.rasterPixelsL0 += static_cast<uint64_t>(b.w) * static_cast<uint64_t>(b.h);
     j["ox"] = b.x; j["oy"] = b.y; j["w"] = b.w; j["h"] = b.h;
@@ -152,6 +171,115 @@ json export_mypaint(MyPaintLayerCanvasComponent& mp, const std::filesystem::path
         ++level;
     }
     j["levels"] = std::move(levels);
+    j["t"] = "raster";
+    j["xf"] = json{{"x", piece.x}, {"y", piece.y}, {"s", piece.s}, {"r", piece.r}};
+    st.rasterOutputs++;
+    return j;
+}
+
+// Several pieces of one layer, adjacent in stacking order, drawn into ONE tile
+// pyramid. The pyramid lives in the space of the finest piece, so that piece keeps
+// its pixels and coarser ones are scaled up (by at most MERGE_MAX_RATIO). Every
+// level is rendered straight from the pieces, tile by tile, so nothing the size of
+// the whole layer is ever held in memory. Fully empty tiles are skipped.
+constexpr double MERGE_MAX_RATIO = 2.0;          // coarsest : finest pixel size within one merge
+constexpr double MERGE_MAX_PIXELS = 300e6;       // source pixels held at once (about 1.2 GB)
+
+json export_merged_run(std::vector<RasterPiece>& run, const std::filesystem::path& dir,
+                       const std::string& prefix, Stats& st) {
+    json j;
+    size_t bi = 0;
+    for (size_t i = 1; i < run.size(); ++i) if (run[i].s < run[bi].s) bi = i;
+    const double bx = run[bi].x, by = run[bi].y, bs = run[bi].s, br = run[bi].r;
+    const double cb = std::cos(-br), sb = std::sin(-br);
+
+    struct Placed { sk_sp<SkImage> img; SkMatrix m; SkRect dst; };
+    std::vector<Placed> placed;
+    SkRect all = SkRect::MakeEmpty();
+    for (auto& p : run) {
+        const double k = p.s / bs, dr = p.r - br;
+        const double dx = (p.x - bx) / bs, dy = (p.y - by) / bs;
+        const double tx = cb * dx - sb * dy, ty = sb * dx + cb * dy;
+        // piece bitmap pixel -> merged space: R(dr) * (pixel + origin) * k + t
+        SkMatrix m = SkMatrix::Translate(static_cast<float>(tx), static_cast<float>(ty));
+        m.preRotate(static_cast<float>(dr * 180.0 / 3.14159265358979323846));
+        m.preScale(static_cast<float>(k), static_cast<float>(k));
+        m.preTranslate(static_cast<float>(p.bx), static_cast<float>(p.by));
+        const bool exact = std::abs(k - 1.0) < 1e-6 && std::abs(dr) < 1e-9 &&
+                           std::abs(tx - std::round(tx)) < 1e-3 && std::abs(ty - std::round(ty)) < 1e-3;
+        if (!exact) st.resampledPieces++;
+        st.rasterPixelsL0 += static_cast<uint64_t>(p.bmp.width()) * static_cast<uint64_t>(p.bmp.height());
+        p.bmp.setImmutable();
+        sk_sp<SkImage> img = p.bmp.asImage();
+        if (!img) continue;
+        if (auto mip = img->withDefaultMipmaps()) img = mip;
+        const SkRect dst = m.mapRect(SkRect::MakeWH(static_cast<float>(p.bmp.width()), static_cast<float>(p.bmp.height())));
+        all.join(dst);
+        placed.push_back(Placed{std::move(img), m, dst});
+    }
+    if (placed.empty() || all.isEmpty()) return j;
+
+    const int X0 = static_cast<int>(std::floor(all.fLeft)), Y0 = static_cast<int>(std::floor(all.fTop));
+    const int W = static_cast<int>(std::ceil(all.fRight)) - X0, H = static_cast<int>(std::ceil(all.fBottom)) - Y0;
+    j["ox"] = X0; j["oy"] = Y0; j["w"] = W; j["h"] = H;
+
+    const SkSamplingOptions sampling(SkFilterMode::kLinear, SkMipmapMode::kLinear);
+    json levels = json::array();
+    for (int level = 0;; ++level) {
+        const double scale = 1.0 / static_cast<double>(1 << level);
+        const double lw = W * scale, lh = H * scale;                 // exact (may be fractional)
+        const int iw = static_cast<int>(std::ceil(lw)), ih = static_cast<int>(std::ceil(lh));
+        json tiles = json::array();
+        for (int y0 = 0; y0 < ih; y0 += TILE) {
+            for (int x0 = 0; x0 < iw; x0 += TILE) {
+                const int w = std::min(TILE, iw - x0), h = std::min(TILE, ih - y0);
+                // This tile's footprint in merged space.
+                const SkRect foot = SkRect::MakeXYWH(static_cast<float>(X0 + x0 / scale), static_cast<float>(Y0 + y0 / scale),
+                                                     static_cast<float>(w / scale), static_cast<float>(h / scale));
+                bool any = false;
+                for (auto& pl : placed) if (SkRect::Intersects(pl.dst, foot)) { any = true; break; }
+                if (!any) continue;
+                SkBitmap tile;
+                if (!tile.tryAllocPixels(SkImageInfo::Make(w, h, kRGBA_8888_SkColorType, kPremul_SkAlphaType))) continue;
+                tile.eraseARGB(0, 0, 0, 0);
+                {
+                    SkCanvas canvas(tile);
+                    canvas.scale(static_cast<float>(scale), static_cast<float>(scale));
+                    canvas.translate(-foot.fLeft, -foot.fTop);
+                    for (auto& pl : placed) {
+                        if (!SkRect::Intersects(pl.dst, foot)) continue;
+                        canvas.save();
+                        canvas.concat(pl.m);
+                        canvas.drawImage(pl.img, 0, 0, sampling);
+                        canvas.restore();
+                    }
+                }
+                SkPixmap pm;
+                if (!tile.peekPixels(&pm) || region_is_empty(pm, 0, 0, w, h)) continue;
+                SkDynamicMemoryWStream ws;
+                SkPngEncoder::Options opt;
+                opt.fZLibLevel = 6;
+                if (!SkPngEncoder::Encode(&ws, pm, opt)) continue;
+                const auto data = ws.detachAsData();
+                const std::string name = prefix + "_L" + std::to_string(level) + "_" +
+                                         std::to_string(x0 / TILE) + "_" + std::to_string(y0 / TILE) + ".png";
+                if (!write_bytes(dir / name, data->data(), data->size())) continue;
+                st.rasterFiles++;
+                st.rasterBytes += data->size();
+                if (level == 0) st.rasterLevel0Bytes += data->size();
+                tiles.push_back(json{{"f", name}, {"x", x0}, {"y", y0}, {"w", w}, {"h", h}});
+            }
+        }
+        levels.push_back(json{{"w", lw}, {"h", lh}, {"tiles", std::move(tiles)}});
+        if (std::max(iw, ih) <= TILE) break;
+    }
+    j["levels"] = std::move(levels);
+    j["t"] = "raster";
+    j["merged"] = run.size();
+    j["xf"] = json{{"x", bx}, {"y", by}, {"s", bs}, {"r", br}};
+    st.rasterOutputs++;
+    st.mergedRuns++;
+    st.mergedPieces += run.size();
     return j;
 }
 #endif
@@ -204,6 +332,7 @@ struct Ctx {
     int nextId = 0;
     std::unordered_map<NetworkingObjects::NetObjID, std::string> imageFiles;
     std::unordered_map<NetworkingObjects::NetObjID, std::string> runtimeFiles;
+    bool mergeRasters = true;
 };
 
 // Copies an embedded resource (rig JSON, rig atlas, particle library) to
@@ -275,12 +404,8 @@ json export_component(Ctx& cx, CanvasComponentContainer& cont) {
             break;
         }
 #ifdef HVYM_HAS_LIBMYPAINT
-        case CanvasComponentType::MYPAINTLAYER: {
-            j = export_mypaint(static_cast<MyPaintLayerCanvasComponent&>(comp), cx.outDir / "tiles", id, cx.st);
-            if (j.is_null()) return j;
-            j["t"] = "raster";
-            break;
-        }
+        case CanvasComponentType::MYPAINTLAYER:
+            return json{};   // handled by export_layer_components (merged per layer)
 #endif
         case CanvasComponentType::IMAGE: {
             auto& im = static_cast<ImageCanvasComponent&>(comp);
@@ -342,8 +467,10 @@ json export_component(Ctx& cx, CanvasComponentContainer& cont) {
         }
         case CanvasComponentType::WAYPOINT:
             return json{};   // editor chrome
+        case CanvasComponentType::ARMATURE:
+            return json{};   // 3D armature: a drawing reference, never exported
         default:
-            // rect/ellipse/text/armature: not in the spike yet.
+            // rect/ellipse/text: not in the spike yet.
             cx.st.skipped++;
             j["t"] = "skipped";
             j["kind"] = static_cast<int>(type);
@@ -351,6 +478,65 @@ json export_component(Ctx& cx, CanvasComponentContainer& cont) {
     }
     j["xf"] = xf_to_json(cont.coords, cx.ref);
     return j;
+}
+
+// A layer's elements in stacking order. Painted pieces that sit next to each other
+// in that order are merged into one tile pyramid; anything else between them (a
+// stroke, an image, a rig) ends the merge, so stacking is never changed. A merge is
+// also ended when the next piece differs too much in pixel size, is rotated
+// differently, or would exceed the memory budget.
+void export_layer_components(Ctx& cx, DrawingProgramLayerListItem& item, json& comps) {
+#ifdef HVYM_HAS_LIBMYPAINT
+    std::vector<RasterPiece> run;
+    double runMin = 0, runMax = 0, runPixels = 0;
+    auto flush = [&]() {
+        if (run.empty()) return;
+        const std::string id = "c" + std::to_string(cx.nextId++);
+        json j = run.size() == 1 ? export_single_piece(run[0], cx.outDir / "tiles", id, cx.st)
+                                 : export_merged_run(run, cx.outDir / "tiles", id, cx.st);
+        if (!j.is_null() && !j.empty()) comps.push_back(std::move(j));
+        run.clear();
+        runPixels = 0;
+    };
+#endif
+    for (auto& ci : *item.get_layer().components) {
+        auto& comp = ci.obj->get_comp();
+#ifdef HVYM_HAS_LIBMYPAINT
+        if (comp.get_type() == CanvasComponentType::MYPAINTLAYER) {
+            RasterPiece p;
+            if (!composite_piece(static_cast<MyPaintLayerCanvasComponent&>(comp), p)) continue;
+            const json xf = xf_to_json(ci.obj->coords, cx.ref);
+            p.x = xf["x"]; p.y = xf["y"]; p.s = xf["s"]; p.r = xf["r"];
+            cx.st.rasterPieces++;
+            const double px = static_cast<double>(p.bmp.width()) * p.bmp.height();
+            if (!run.empty()) {
+                const double lo = std::min(runMin, p.s), hi = std::max(runMax, p.s);
+                const bool scaleOk = hi / lo <= MERGE_MAX_RATIO;
+                const bool rotOk = std::abs(p.r - run[0].r) < 1e-9;
+                const bool memOk = runPixels + px <= MERGE_MAX_PIXELS;
+                if (!cx.mergeRasters || !scaleOk || !rotOk || !memOk) {
+                    if (cx.mergeRasters) {
+                        if (!scaleOk) cx.st.mergeSplitsScale++;
+                        else if (!rotOk) cx.st.mergeSplitsRotation++;
+                        else cx.st.mergeSplitsMemory++;
+                    }
+                    flush();
+                }
+            }
+            if (run.empty()) { runMin = runMax = p.s; }
+            else { runMin = std::min(runMin, p.s); runMax = std::max(runMax, p.s); }
+            runPixels += px;
+            run.push_back(std::move(p));
+            continue;
+        }
+        flush();
+#endif
+        json c = export_component(cx, *ci.obj);
+        if (!c.is_null() && !c.empty()) comps.push_back(std::move(c));
+    }
+#ifdef HVYM_HAS_LIBMYPAINT
+    flush();
+#endif
 }
 
 json export_item(Ctx& cx, DrawingProgramLayerListItem& item) {
@@ -401,10 +587,7 @@ json export_item(Ctx& cx, DrawingProgramLayerListItem& item) {
         json comps = json::array();
         // Reader mode never shows SKETCH layers; don't ship their content.
         if (item.get_kind() != LayerKind::SKETCH) {
-            for (auto& ci : *item.get_layer().components) {
-                json c = export_component(cx, *ci.obj);
-                if (!c.is_null() && !c.empty()) comps.push_back(std::move(c));
-            }
+            export_layer_components(cx, item, comps);
         }
         j["components"] = std::move(comps);
     }
@@ -414,13 +597,14 @@ json export_item(Ctx& cx, DrawingProgramLayerListItem& item) {
 }  // namespace
 
 bool export_world(World& world, const std::filesystem::path& outDir,
-                  const std::function<void(const std::string&)>& log) {
+                  const std::function<void(const std::string&)>& log, bool mergeRasters) {
     std::error_code ec;
     for (const char* sub : {"tiles", "mesh", "img", "skins", "fx"})
         std::filesystem::create_directories(outDir / sub, ec);
     if (ec) { log("cannot create output folder: " + ec.message()); return false; }
 
     Ctx cx{world, Ref{}, outDir, Stats{}, 0, {}};
+    cx.mergeRasters = mergeRasters;
     auto& wp = world.wpGraph;
     bool haveRef = false;
     if (wp.get_nodes()) {
@@ -508,6 +692,11 @@ bool export_world(World& world, const std::filesystem::path& outDir,
     log("raster: " + std::to_string(s.rasterFiles) + " tiles, " + mb(s.rasterBytes) +
         " (level 0 only: " + mb(s.rasterLevel0Bytes) + ", level-0 bounds " +
         std::to_string(s.rasterPixelsL0 / 1000000) + " MP)");
+    log(std::string("raster merge: ") + (mergeRasters ? "on" : "off") + ", " + std::to_string(s.rasterPieces) +
+        " painted pieces -> " + std::to_string(s.rasterOutputs) + " tile sets (" + std::to_string(s.mergedRuns) +
+        " merges covering " + std::to_string(s.mergedPieces) + " pieces, " + std::to_string(s.resampledPieces) +
+        " pieces resampled); merges ended by pixel-size difference " + std::to_string(s.mergeSplitsScale) +
+        ", rotation " + std::to_string(s.mergeSplitsRotation) + ", memory budget " + std::to_string(s.mergeSplitsMemory));
     log("mesh: " + std::to_string(s.meshFiles) + " files, " + std::to_string(s.meshTris) + " triangles, " +
         mb(s.meshBytes) + " (from " + std::to_string(s.sourcePoints) + " source points = " +
         mb(s.sourcePoints * 12) + " as raw points)");
