@@ -34,6 +34,8 @@
 #include "../ResourceManager.hpp"
 #include "../Export/WebExportSpike.hpp"
 #include "../Export/WebPublish.hpp"
+#include "../Export/WebExportJob.hpp"
+#include "ProcessTests.hpp"
 #include <cmath>
 #include <map>
 #include <sstream>
@@ -1077,6 +1079,51 @@ std::optional<int> dispatch(int argc, char** argv) {
         return run_canvas_inventory(std::filesystem::path(argv[2]), std::filesystem::path(argv[3]));
     }
 
+    // --web-export <canvas> <folder | file.zip | github> [title=<text>] [name=<repo>] [landscape]
+    // The same job the app's Export for Web dialog runs.
+    if (cmd == "--web-export") {
+        if (argc < 4) { early_log("usage: inkternity --web-export <canvas> <folder | file.zip | github> [title=<text>] [name=<repo>] [landscape]"); return 1; }
+        std::error_code aec;
+        WebExportJob::Request rq;
+        rq.canvasFile = std::filesystem::absolute(std::filesystem::path(argv[2]), aec);
+        const std::string dest = argv[3];
+        rq.title = rq.canvasFile.stem().string();
+        for (int i = 4; i < argc; ++i) {
+            const std::string a = argv[i];
+            if (a.rfind("title=", 0) == 0) rq.title = a.substr(6);
+            else if (a.rfind("name=", 0) == 0) rq.siteName = a.substr(5);
+            else if (a == "landscape") rq.landscape = true;
+            else if (a.rfind("icon=", 0) == 0) rq.iconFile = std::filesystem::absolute(std::filesystem::path(a.substr(5)), aec);
+        }
+        if (dest == "github") rq.kind = WebExportJob::Kind::Publish;
+        else {
+            rq.destination = std::filesystem::absolute(std::filesystem::path(dest), aec);
+            rq.kind = rq.destination.extension() == ".zip" ? WebExportJob::Kind::Zip : WebExportJob::Kind::Folder;
+        }
+        if (!SDL_Init(SDL_INIT_EVENTS)) { early_log(std::string("SDL_Init failed: ") + SDL_GetError()); return 1; }
+        rq.configPath = resolve_config_path();
+        rq.selfExe = ProcessTests::self_exe_path();
+        Logger::get().add_log("INFO", [](const std::string&) {});
+        WebExportJob::start(rq);
+        uint64_t seen = 0;
+        std::string lastStatus;
+        WebExportJob::Snapshot s;
+        do {
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            s = WebExportJob::snapshot();
+            if (s.revision != seen) {
+                seen = s.revision;
+                if (!s.signInCode.empty()) early_log("[web-export] sign-in code: " + s.signInCode);
+                if (s.status != lastStatus) { lastStatus = s.status; early_log("[web-export] " + s.status); }
+            }
+        } while (!s.finished);
+        if (!s.detail.empty()) early_log("[web-export] " + s.detail);
+        if (!s.ok) early_log("[web-export] FAILED: " + s.error);
+        else early_log("[web-export] done: " + (s.kind == WebExportJob::Kind::Publish ? s.url : s.output.string()));
+        SDL_Quit();
+        return s.ok ? 0 : 1;
+    }
+
     // --web-publish <site-folder> [check] [name=<repo>] [title=<text>]
     // Publishes a web export folder to GitHub Pages in the signed-in account.
     // "check" only looks (tools, sign-in, repository) and changes nothing.
@@ -1125,6 +1172,8 @@ std::optional<int> dispatch(int argc, char** argv) {
             const std::string a = argv[i];
             if (a == "no-merge") merge = false;
             else if (a == "zip") zip = true;
+            else if (a == "landscape") WebExportSpike::set_site_landscape(true);
+            else if (a.rfind("icon=", 0) == 0) WebExportSpike::set_site_icon(std::filesystem::path(a.substr(5)));
             else if (a.rfind("title=", 0) == 0) WebExportSpike::set_site_title(a.substr(6));
             else if (a == "tri-mesh") WebExportSpike::set_vectors_as_triangles(true);
             else if (a == "shape-test") WebExportSpike::run_shape_self_test([](const std::string& m) { early_log("[HostOnly] " + m); });

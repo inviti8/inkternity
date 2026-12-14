@@ -11,7 +11,10 @@
 <meta name="generator" content="Inkternity">
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #222; }
-  canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
+  /* Everything lives in #stage, which the player turns a quarter when the reader
+     wants landscape on an upright phone. Fixed children follow it. */
+  #stage { position: fixed; left: 0; top: 0; width: 100vw; height: 100vh; overflow: hidden; transform-origin: 0 0; }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; }
   #hud { position: fixed; left: 8px; top: 8px; font: 12px/1.35 ui-monospace, Consolas, monospace;
          color: #fff; background: rgba(0,0,0,.55); padding: 6px 8px; border-radius: 4px;
          white-space: pre; pointer-events: none; }
@@ -44,9 +47,11 @@
               padding: 12px 14px; font: 14px system-ui, sans-serif; display: none; min-width: 210px; }
   #settings label { display: flex; align-items: center; gap: 8px; margin: 7px 0; }
   #settings select { margin-left: auto; font: inherit; }
+  #settings button { font: inherit; padding: 4px 10px; }
 </style>
 </head>
 <body>
+<div id="stage">
 <canvas id="c"></canvas>
 <div id="mask"></div>
 <div id="cover">Loading…</div>
@@ -56,11 +61,15 @@
 <div id="settings">
   <label><input type="checkbox" id="setSound"> Sound</label>
   <label><input type="checkbox" id="setFrame"> Keep the artist's framing</label>
+  <label><input type="checkbox" id="setLandscape"> Always landscape</label>
   <label>Detail <select id="setDetail"><option value="-0.5">Sharper</option><option value="0">Normal</option><option value="1">Lighter</option></select></label>
   <label>Memory <select id="setMemory"><option value="1">Normal</option><option value="0.5">Low</option></select></label>
   <label><input type="checkbox" id="setAhead"> Load the next view early</label>
   <label><input type="checkbox" id="setStats"> Show statistics</label>
   <label id="offlineRow" style="display:none"><button id="offlineBtn">Save for offline</button> <span id="offlineState"></span></label>
+  <label id="installRow" style="display:none"><button id="installBtn">Add to home screen</button></label>
+  <div id="installHint" style="display:none; max-width:230px; font-size:12px; opacity:.8; margin-top:6px"></div>
+</div>
 </div>
 <script>
   addEventListener('error', e => { document.getElementById('cover')?.remove();

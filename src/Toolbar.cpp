@@ -34,6 +34,13 @@
 #include "RichText/TextStyleModifier.hpp"
 #include "VersionConstants.hpp"
 #include "World.hpp"
+#ifndef __EMSCRIPTEN__
+#include "Export/WebExportJob.hpp"
+#include "Export/WebPublish.hpp"
+#include "Distribution/ProcessTests.hpp"
+#include <SDL3/SDL_clipboard.h>
+#include <SDL3/SDL_misc.h>
+#endif
 #include <SDL3/SDL_dialog.h>
 #include <SDL3/SDL_filesystem.h>
 #include <SDL3/SDL_render.h>
@@ -42,6 +49,7 @@
 #include <cstdlib>
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
 #include <optional>
 #include <Helpers/Logger.hpp>
 #include <Helpers/StringHelpers.hpp>
@@ -196,6 +204,16 @@ void Toolbar::update() {
         }
         return false;
     });
+#ifndef __EMSCRIPTEN__
+    if(webExportGui.open) {
+        // The export runs on its own thread; lay out again when it has news.
+        const uint64_t rev = WebExportJob::snapshot().revision;
+        if(rev != webExportGui.seenRevision) {
+            webExportGui.seenRevision = rev;
+            main.g.gui.set_to_layout();
+        }
+    }
+#endif
     if(!chatboxOpen) {
         for(auto& chatMessage : main.world->chatMessages) {
             bool wasShown = chatMessage.time < ChatMessage::DISPLAY_TIME;
@@ -260,6 +278,10 @@ void Toolbar::layout_run() {
 #endif
             else if(filePicker.isOpen)
                 file_picker_gui();
+#ifndef __EMSCRIPTEN__
+            else if(webExportGui.open)
+                web_export_gui();
+#endif
             else if(optionsMenuOpen)
                 options_menu();
             else if(main.world->clientStillConnecting)
@@ -398,6 +420,207 @@ void Toolbar::close_popup_gui() {
         });
     });
 }
+
+#ifndef __EMSCRIPTEN__
+namespace {
+// What the artist chose for each canvas last time (title, site name, landscape,
+// icon), so publishing again goes to the same site. Keyed by the canvas file.
+std::filesystem::path web_export_memory_file(const std::filesystem::path& configPath) { return configPath / "web-publish" / "canvases.json"; }
+nlohmann::json web_export_memory_load(const std::filesystem::path& configPath) {
+    try {
+        std::ifstream f(web_export_memory_file(configPath));
+        if(f) { nlohmann::json j = nlohmann::json::parse(f, nullptr, false); if(j.is_object()) return j; }
+    } catch(...) {}
+    return nlohmann::json::object();
+}
+}
+
+void Toolbar::open_web_export_gui() {
+    webExportGui.open = true;
+    if(!WebExportJob::snapshot().running) {
+        WebExportJob::clear();
+        webExportGui.title = main.world->name;
+        webExportGui.siteName = WebPublish::repo_name_from_title(main.world->name);
+        webExportGui.landscape = false;
+        webExportGui.iconFile.clear();
+        const nlohmann::json all = web_export_memory_load(main.conf.configPath);
+        const auto it = all.find(main.world->filePath.generic_string());
+        if(!main.world->filePath.empty() && it != all.end() && it->is_object()) {
+            webExportGui.title = it->value("title", webExportGui.title);
+            webExportGui.siteName = it->value("siteName", webExportGui.siteName);
+            webExportGui.landscape = it->value("landscape", false);
+            webExportGui.iconFile = it->value("icon", std::string());
+        }
+    }
+    main.g.gui.set_to_layout();
+}
+
+void Toolbar::start_web_export(int kind, const std::filesystem::path& destination) {
+    if(!main.world || main.world->filePath.empty()) return;
+    WebExportJob::Request rq;
+    rq.kind = static_cast<WebExportJob::Kind>(kind);
+    rq.canvasFile = main.world->filePath;
+    rq.destination = destination;
+    rq.title = webExportGui.title.empty() ? main.world->name : webExportGui.title;
+    rq.siteName = WebPublish::repo_name_from_title(webExportGui.siteName.empty() ? rq.title : webExportGui.siteName);
+    rq.landscape = webExportGui.landscape;
+    {
+        std::error_code ec;
+        if(!webExportGui.iconFile.empty() && std::filesystem::exists(webExportGui.iconFile, ec)) rq.iconFile = webExportGui.iconFile;
+        else if(AvatarStore::has_avatar(main.conf.configPath)) rq.iconFile = AvatarStore::master_path(main.conf.configPath);
+        // Remember the choices for this canvas.
+        nlohmann::json all = web_export_memory_load(main.conf.configPath);
+        all[main.world->filePath.generic_string()] = {{"title", rq.title}, {"siteName", rq.siteName}, {"landscape", rq.landscape}, {"icon", webExportGui.iconFile}};
+        std::filesystem::create_directories(web_export_memory_file(main.conf.configPath).parent_path(), ec);
+        std::ofstream f(web_export_memory_file(main.conf.configPath), std::ios::trunc);
+        if(f) f << all.dump(2);
+    }
+    rq.configPath = main.conf.configPath;
+    rq.selfExe = ProcessTests::self_exe_path();
+    if(rq.selfExe.empty()) { Logger::get().log("USERINFO", "Web export: could not find the program's own file."); return; }
+    WebExportJob::start(rq);
+    main.g.gui.set_to_layout();
+}
+
+void Toolbar::web_export_gui() {
+    auto& gui = main.g.gui;
+    const WebExportJob::Snapshot job = WebExportJob::snapshot();
+    using Kind = WebExportJob::Kind;
+
+    center_obstructing_window_gui("Web export GUI", CLAY_SIZING_FIXED(520), CLAY_SIZING_FIT(0), [&] {
+        gui.new_id("web export gui", [&] {
+            text_label_centered(gui, "Export for Web");
+
+            if(job.running) {
+                text_label(gui, job.status);
+                if(!job.signInCode.empty()) {
+                    text_label_size(gui, job.signInCode, 2.0f);
+                    text_button(gui, "open sign in", "Open the GitHub sign-in page again", {
+                        .wide = true,
+                        .onClick = [] { SDL_OpenURL("https://github.com/login/device"); }
+                    });
+                }
+                if(job.progress >= 0.f)
+                    text_label_light(gui, "Uploaded " + std::to_string(static_cast<int>(job.progress * 100.f)) + "%");
+                if(!job.detail.empty()) text_label_light(gui, job.detail);
+                text_button(gui, "hide", "Hide (keeps working)", {
+                    .wide = true,
+                    .onClick = [&] { webExportGui.open = false; gui.set_to_layout(); }
+                });
+                return;
+            }
+
+            if(job.finished) {
+                if(!job.ok) {
+                    text_label(gui, "That did not work.");
+                    text_label_light(gui, job.error);
+                }
+                else if(job.kind == Kind::Publish) {
+                    text_label(gui, job.siteLive ? "Your canvas is online at:" : "Uploaded. GitHub is still preparing the site; in a few minutes it will be at:");
+                    text_label(gui, job.url);
+                    text_button(gui, "open site", "Open in browser", {
+                        .wide = true,
+                        .onClick = [url = job.url] { SDL_OpenURL(url.c_str()); }
+                    });
+                    text_button(gui, "copy link", "Copy link", {
+                        .wide = true,
+                        .onClick = [url = job.url] { SDL_SetClipboardText(url.c_str()); Logger::get().log("USERINFO", "Link copied."); }
+                    });
+                }
+                else {
+                    text_label(gui, job.kind == Kind::Zip ? "Zip written:" : "Site folder written:");
+                    text_label_light(gui, job.output.string());
+                    text_button(gui, "show output", "Show in file manager", {
+                        .wide = true,
+                        .onClick = [dir = (job.kind == Kind::Zip ? job.output.parent_path() : job.output)] {
+                            SDL_OpenURL(("file:///" + dir.generic_string()).c_str());
+                        }
+                    });
+                    if(job.kind == Kind::Folder)
+                        text_label_light(gui, "Upload the folder to any web host. Opening index.html straight from disk does not work; browsers need it served.");
+                }
+                if(!job.detail.empty()) text_label_light(gui, job.detail);
+                text_button(gui, "back", "Back", {
+                    .wide = true,
+                    .onClick = [&] { WebExportJob::clear(); gui.set_to_layout(); }
+                });
+                text_button(gui, "close", "Close", {
+                    .wide = true,
+                    .onClick = [&] { webExportGui.open = false; gui.set_to_layout(); }
+                });
+                return;
+            }
+
+            if(main.world->filePath.empty()) {
+                text_label(gui, "Save the canvas first. The export is made from the saved file.");
+                text_button(gui, "save first", "Save…", { .wide = true, .onClick = [&] { save_as_func(); } });
+            }
+            else {
+                if(main.world->has_unsaved_local_changes()) {
+                    text_label(gui, "Changes since the last save will not be included.");
+                    text_button(gui, "save now", "Save now", { .wide = true, .onClick = [&] { save_func(); gui.set_to_layout(); } });
+                }
+                input_text_field(gui, "web title", "Title", &webExportGui.title);
+                checkbox_boolean_field(gui, "web landscape", "Landscape on phones", &webExportGui.landscape);
+                // The icon readers get when they add the site to their home screen.
+                text_label_light(gui, "Home-screen icon: " + (!webExportGui.iconFile.empty() ? std::filesystem::path(webExportGui.iconFile).filename().string()
+                    : AvatarStore::has_avatar(main.conf.configPath) ? std::string("your profile picture") : std::string("the Inkternity icon")));
+                text_button(gui, "web icon choose", "Choose an icon picture…", {
+                    .wide = true,
+                    .onClick = [&] {
+                        open_file_selector("Icon picture", {{"Picture", "png;jpg;jpeg"}}, [this](const std::filesystem::path& p, const auto&) {
+                            webExportGui.iconFile = p.string();
+                            main.g.gui.set_to_layout();
+                        });
+                    }
+                });
+                if(!webExportGui.iconFile.empty())
+                    text_button(gui, "web icon reset", "Use the default icon", {
+                        .wide = true,
+                        .onClick = [&] { webExportGui.iconFile.clear(); gui.set_to_layout(); }
+                    });
+
+                text_label_light(gui, "A complete web site you can host anywhere:");
+                text_button(gui, "export zip", "Save as zip…", {
+                    .wide = true,
+                    .onClick = [&] {
+                        open_file_selector("Export for Web", {{"Zip archive", "zip"}}, [this](const std::filesystem::path& p, const auto&) {
+                            std::filesystem::path zip = p;
+                            if(zip.extension() != ".zip") zip += ".zip";
+                            start_web_export(static_cast<int>(WebExportJob::Kind::Zip), zip);
+                        }, "", true);
+                    }
+                });
+                text_button(gui, "export folder", "Save as folder…", {
+                    .wide = true,
+                    .onClick = [&] {
+                        // The name typed in the dialog becomes the folder.
+                        open_file_selector("Export for Web (name the new folder)", {{"Any File", "*"}}, [this](const std::filesystem::path& p, const auto&) {
+                            std::filesystem::path dir = p;
+                            dir.replace_extension();
+                            std::error_code ec;
+                            if(std::filesystem::is_regular_file(dir, ec)) { Logger::get().log("USERINFO", "Web export: a file with that name already exists."); return; }
+                            start_web_export(static_cast<int>(WebExportJob::Kind::Folder), dir);
+                        }, "", true);
+                    }
+                });
+
+                text_label_light(gui, "Or put it online for free in your own GitHub account. Anyone with the link can view it. You need a GitHub account; the first time, your browser opens to sign in.");
+                input_text_field(gui, "web site name", "Site name", &webExportGui.siteName);
+                text_label_light(gui, "Address: https://<your account>.github.io/" + WebPublish::repo_name_from_title(webExportGui.siteName.empty() ? webExportGui.title : webExportGui.siteName) + "/");
+                text_button(gui, "publish github", "Publish to GitHub", {
+                    .wide = true,
+                    .onClick = [&] { start_web_export(static_cast<int>(WebExportJob::Kind::Publish), {}); }
+                });
+            }
+            text_button(gui, "close", "Close", {
+                .wide = true,
+                .onClick = [&] { webExportGui.open = false; gui.set_to_layout(); }
+            });
+        });
+    });
+}
+#endif
 
 void Toolbar::save_func() {
     if(main.world->filePath == std::filesystem::path())
@@ -912,6 +1135,9 @@ void Toolbar::top_toolbar() {
                                     // ANIMATED_IMPORTS Phase 3 — export the selected group as a
                                     // layered PSD (one PSD layer per child layer) for rigging in
                                     // an external tool. Needs one selected group/layer.
+                                    // The whole canvas as a web site: a folder, a zip, or
+                                    // published to GitHub Pages (WEB_EXPORT.md 3.9).
+                                    menu_popup_text_button("export web", "Export for Web…", [&] { open_web_export_gui(); });
                                     menu_popup_text_button("export psd", "Export PSD…", [&] {
                                         open_file_selector("Export PSD", {{"Photoshop Document", "psd"}}, [w = make_weak_ptr(main.world)](const std::filesystem::path& p, const auto& e) {
                                             auto world = w.lock();

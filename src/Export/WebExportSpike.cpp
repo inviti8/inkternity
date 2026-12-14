@@ -39,6 +39,9 @@
 #include <include/core/SkSamplingOptions.h>
 #include <include/core/SkStream.h>
 #include <include/encode/SkPngEncoder.h>
+#include <include/core/SkData.h>
+#include <include/core/SkCanvas.h>
+#include <include/core/SkBitmap.h>
 #include <nlohmann/json.hpp>
 #include <earcut.hpp>
 #include <miniz.h>
@@ -1176,6 +1179,29 @@ json export_item(Ctx& cx, DrawingProgramLayerListItem& item, bool animated = fal
 
 namespace {
 std::string g_siteTitle = "Inkternity canvas";
+bool g_siteLandscape = false;
+std::filesystem::path g_siteIcon;
+
+// Writes the artist's picture as a square icon of `side` pixels. False if it cannot be read.
+bool write_icon(const std::filesystem::path& source, const std::filesystem::path& to, int side) {
+    const std::string bytes = [&] { std::ifstream f(source, std::ios::binary); return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()); }();
+    if (bytes.empty()) return false;
+    sk_sp<SkImage> img = SkImages::DeferredFromEncodedData(SkData::MakeWithCopy(bytes.data(), bytes.size()));
+    if (!img || img->width() < 1 || img->height() < 1) return false;
+    const float sq = static_cast<float>(std::min(img->width(), img->height()));
+    const SkRect from = SkRect::MakeXYWH((img->width() - sq) / 2, (img->height() - sq) / 2, sq, sq);
+    SkBitmap bm;
+    if (!bm.tryAllocPixels(SkImageInfo::Make(side, side, kRGBA_8888_SkColorType, kPremul_SkAlphaType))) return false;
+    bm.eraseColor(SK_ColorTRANSPARENT);
+    SkCanvas canvas(bm);
+    canvas.drawImageRect(img, from, SkRect::MakeWH(side, side), SkSamplingOptions(SkCubicResampler::Mitchell()), nullptr, SkCanvas::kStrict_SrcRectConstraint);
+    SkPixmap pm;
+    SkDynamicMemoryWStream ws;
+    if (!bm.peekPixels(&pm) || !SkPngEncoder::Encode(&ws, pm, {})) return false;
+    const auto data = ws.detachAsData();
+    write_bytes(to, data->data(), data->size());
+    return true;
+}
 
 std::string read_text(const std::filesystem::path& p) {
     std::ifstream f(p, std::ios::binary);
@@ -1204,6 +1230,10 @@ bool package_site(const std::filesystem::path& outDir, const std::function<void(
         std::chrono::system_clock::now().time_since_epoch()).count());
     for (const char* f : {"player.js", "ink-runtime.js", "ink-runtime.wasm", "icon-192.png", "icon-512.png"})
         std::filesystem::copy_file(player / f, outDir / f, std::filesystem::copy_options::overwrite_existing, ec);
+    if (!g_siteIcon.empty()) {
+        if (write_icon(g_siteIcon, outDir / "icon-192.png", 192) && write_icon(g_siteIcon, outDir / "icon-512.png", 512)) log("icon: " + g_siteIcon.string());
+        else log("note: the icon picture could not be read; the Inkternity icon is used");
+    }
     std::string page = read_text(player / "index.html");
     replace_all(page, "{{TITLE}}", html_escape(g_siteTitle));
     write_bytes(outDir / "index.html", page.data(), page.size());
@@ -1212,7 +1242,7 @@ bool package_site(const std::filesystem::path& outDir, const std::function<void(
     write_bytes(outDir / "sw.js", sw.data(), sw.size());
     const json manifest{
         {"name", g_siteTitle}, {"short_name", g_siteTitle}, {"start_url", "."}, {"scope", "."},
-        {"display", "fullscreen"}, {"orientation", "any"}, {"background_color", "#000000"}, {"theme_color", "#000000"},
+        {"display", "fullscreen"}, {"orientation", g_siteLandscape ? "landscape" : "any"}, {"background_color", "#000000"}, {"theme_color", "#000000"},
         {"icons", json::array({json{{"src", "icon-192.png"}, {"sizes", "192x192"}, {"type", "image/png"}},
                                json{{"src", "icon-512.png"}, {"sizes", "512x512"}, {"type", "image/png"}}})}};
     const std::string mtext = manifest.dump(2);
@@ -1243,6 +1273,8 @@ bool package_site(const std::filesystem::path& outDir, const std::function<void(
 }  // namespace
 
 void set_site_title(const std::string& title) { if (!title.empty()) g_siteTitle = title; }
+void set_site_landscape(bool on) { g_siteLandscape = on; }
+void set_site_icon(const std::filesystem::path& image) { g_siteIcon = image; }
 
 bool zip_folder(const std::filesystem::path& folder, const std::filesystem::path& zipFile,
                 const std::function<void(const std::string&)>& log) {
@@ -1367,6 +1399,7 @@ bool export_world(World& world, const std::filesystem::path& outDir,
     scene["anchors"] = std::move(anchors);
 
     scene["title"] = g_siteTitle;
+    if (g_siteLandscape) scene["orientation"] = "landscape";
     const std::string text = scene.dump();
     write_bytes(outDir / "scene.json", text.data(), text.size());
     package_site(outDir, log);

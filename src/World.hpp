@@ -217,6 +217,7 @@ class World {
         void scale_up_step();
 
         bool should_ask_before_closing();
+        bool has_unsaved_local_changes() const { return hasUnsavedLocalChanges; }
         void set_has_unsaved_local_changes(bool newHasUnsavedLocalChangesVal);
         bool is_focus();
         void set_to_layout_gui_if_focus();

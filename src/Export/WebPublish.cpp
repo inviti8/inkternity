@@ -33,12 +33,7 @@ void say(const Callbacks& cb, const std::string& s) {
     if (cb.status) cb.status(s);
 }
 
-struct Run {
-    int exitCode = -1;
-    bool spawnFailed = false;
-    std::string out;
-    bool ok() const { return !spawnFailed && exitCode == 0; }
-};
+using Run = ProgramResult;
 
 std::string trimmed(std::string s) {
     while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ' || s.back() == '\t')) s.pop_back();
@@ -336,6 +331,10 @@ std::string gh_get(const Tools& t, const std::string& path, const std::string& j
 }
 
 }  // namespace
+
+ProgramResult run_program(const std::vector<std::string>& args, const std::function<void(const std::string&)>& onOutput) {
+    return run(args, onOutput);
+}
 
 std::string repo_name_from_title(const std::string& title) {
     std::string out;

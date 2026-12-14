@@ -17,8 +17,19 @@
 #include <filesystem>
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace WebPublish {
+
+// Runs a program and waits for it; no shell, no console window. Output (stdout
+// and stderr together) is collected and also handed over as it arrives.
+struct ProgramResult {
+    int exitCode = -1;
+    bool spawnFailed = false;
+    std::string out;
+    bool ok() const { return !spawnFailed && exitCode == 0; }
+};
+ProgramResult run_program(const std::vector<std::string>& args, const std::function<void(const std::string&)>& onOutput = {});
 
 struct Callbacks {
     // A short line about what is happening now, for a progress display.

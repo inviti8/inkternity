@@ -308,10 +308,29 @@ Checked so far: `check` against real tools; the git steps against a local reposi
 Windows. Not yet run: a real publish, the sign-in step, the downloaded-tools path inside
 the app, macOS and Linux.
 
+**In the app (built).** File > Export > Export for Web opens a dialog: title, "Landscape on
+phones", home-screen icon, then Save as zip, Save as folder, or Publish to GitHub with a
+site name. The choices are remembered per canvas in `<config>/web-publish/canvases.json`,
+so publishing again goes to the same site.
+
+- The export runs in a second copy of the program on the *saved* file
+  (`src/Export/WebExportJob.*`), so the open canvas is untouched and the window stays
+  responsive. The dialog shows status, the sign-in code and upload progress.
+  `inkternity --web-export <canvas> <folder | file.zip | github>` runs the same job.
+- Zip and Publish build the site in `<config>/web-publish/sites/<name>/`.
+- Icon: a picture the artist chooses, else their profile picture (256 px, enlarged), else
+  the Inkternity icon. Cropped to a centred square, written at 192 and 512 px.
+- Landscape: the artist's default (`scene.orientation`, manifest `orientation`). The player
+  has an "Always landscape" setting; on an upright screen it turns the whole stage a
+  quarter with CSS and remaps touch input, since browsers only lock orientation in full
+  screen. A guided view is fitted again whenever the window changes shape.
+- The player offers "Add to home screen" (the browser's install prompt; Share-menu
+  instructions on iPhone) and says that "Save for offline" keeps the site inside the
+  browser, not among the phone's files.
+
 Open points:
 
-- **App UI.** Export for web (folder or zip) and Publish to GitHub, with progress; the
-  export takes about 80 s for `aqs_16` and must not freeze the window.
+- **Cancel.** A running export or publish cannot be stopped from the dialog.
 - **Updates and readers.** A new publish replaces the site; readers with the old version
   cached get the new one on their next visit while online.
 - **Sign out / switch account.** Not offered yet (`gh auth logout` does it).

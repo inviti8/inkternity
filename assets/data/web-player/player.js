@@ -985,21 +985,23 @@ function zoomAbout(px, py, factor, dRot = 0) {
   const cs = Math.cos(cam.r), sn = Math.sin(cam.r);
   cam.x = wx - (cs * px - sn * py) * cam.s; cam.y = wy - (sn * px + cs * py) * cam.s;
 }
-canvas.addEventListener('wheel', e => { e.preventDefault(); if (move) return; guided = false; zoomAbout(e.clientX, e.clientY, Math.exp(e.deltaY * 0.0015)); }, { passive: false });
+// Pointer position in the stage's own coordinates (the stage may be turned a quarter).
+const ex = e => turned ? e.clientY : e.clientX, ey = e => turned ? innerWidth - e.clientX : e.clientY;
+canvas.addEventListener('wheel', e => { e.preventDefault(); if (move) return; guided = false; zoomAbout(ex(e), ey(e), Math.exp(e.deltaY * 0.0015)); }, { passive: false });
 let tapStart = null;
-canvas.addEventListener('pointerdown', e => { canvas.setPointerCapture(e.pointerId); pointers.set(e.pointerId, [e.clientX, e.clientY]); gesture = null;
-  tapStart = pointers.size === 1 ? { x: e.clientX, y: e.clientY, t: performance.now() } : null; });
+canvas.addEventListener('pointerdown', e => { canvas.setPointerCapture(e.pointerId); pointers.set(e.pointerId, [ex(e), ey(e)]); gesture = null;
+  tapStart = pointers.size === 1 ? { x: ex(e), y: ey(e), t: performance.now() } : null; });
 canvas.addEventListener('pointerup', e => { pointers.delete(e.pointerId); gesture = null;
-  if (tapStart && performance.now() - tapStart.t < 400 && Math.hypot(e.clientX - tapStart.x, e.clientY - tapStart.y) < 6) tapAt(e.clientX, e.clientY);
+  if (tapStart && performance.now() - tapStart.t < 400 && Math.hypot(ex(e) - tapStart.x, ey(e) - tapStart.y) < 6) tapAt(ex(e), ey(e));
   tapStart = null; });
 canvas.addEventListener('pointercancel', e => { pointers.delete(e.pointerId); gesture = null; });
 canvas.addEventListener('pointermove', e => {
   if (!pointers.has(e.pointerId) || move) return;
   const prev = pointers.get(e.pointerId);
-  pointers.set(e.pointerId, [e.clientX, e.clientY]);
+  pointers.set(e.pointerId, [ex(e), ey(e)]);
   guided = false;
   if (pointers.size === 1) {
-    const dx = e.clientX - prev[0], dy = e.clientY - prev[1];
+    const dx = ex(e) - prev[0], dy = ey(e) - prev[1];
     const cs = Math.cos(cam.r), sn = Math.sin(cam.r);
     cam.x -= (cs * dx - sn * dy) * cam.s; cam.y -= (sn * dx + cs * dy) * cam.s;
   } else if (pointers.size === 2) {
@@ -1026,10 +1028,29 @@ function initSettings() {
     el.onchange = () => { settings[key] = Number(el.value); saveSettings(); apply(); }; apply(); };
   check('setSound', 'sound', () => { if (!settings.sound) stopAudio(); else if (scene) applyAudioRule(current); });
   check('setFrame', 'frame', () => { maskOn = settings.frame; });
+  check('setLandscape', 'landscape', () => {});
   check('setAhead', 'ahead', () => {});
   check('setStats', 'stats', () => { hud.style.display = settings.stats ? 'block' : 'none'; });
   pick('setDetail', 'detail', () => {});
   pick('setMemory', 'memory', () => { MAX_TILES = Math.round(BASE_TILES * settings.memory); });
+}
+
+// ---------- install (an icon on the home screen) ----------
+const STANDALONE = matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches || navigator.standalone === true;
+function showHint(text) { const h = document.getElementById('installHint'); h.textContent = text; h.style.display = 'block'; }
+{
+  const row = document.getElementById('installRow'), btn = document.getElementById('installBtn');
+  let offer = null;
+  // Chrome, Edge, Samsung Internet: the browser hands over an install prompt we can show.
+  addEventListener('beforeinstallprompt', e => { e.preventDefault(); offer = e; row.style.display = 'flex'; });
+  addEventListener('appinstalled', () => { row.style.display = 'none'; showHint('Added. Look for the icon on your home screen.'); });
+  // Safari on iPhone / iPad has no such prompt; the reader does it from the Share menu.
+  const ios = /iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (ios && !STANDALONE) row.style.display = 'flex';
+  btn.onclick = async () => {
+    if (offer) { offer.prompt(); await offer.userChoice; offer = null; row.style.display = 'none'; }
+    else showHint('Tap the Share button in Safari, then "Add to Home Screen".');
+  };
 }
 
 // ---------- offline (sw.js keeps what has been seen; this fetches the rest) ----------
@@ -1054,6 +1075,9 @@ if ('serviceWorker' in navigator && BASE === '.' && (location.protocol === 'http
         };
         await Promise.all([1, 2, 3, 4].map(worker));
         state.textContent = failed ? failed + ' file(s) failed' : 'Saved (' + Math.round(total / 1048576) + ' MB)';
+        // Saved means kept inside the browser: nothing appears among the phone's files or apps.
+        if (!failed) showHint(STANDALONE ? 'This now opens without internet.'
+          : 'This page now opens without internet at the same address. For an icon, add it to your home screen.');
       } catch { state.textContent = 'Could not save'; }
       btn.disabled = false;
     };
@@ -1158,9 +1182,29 @@ function updateOverlay() {
 }
 
 // ---------- frame loop ----------
+// "Always landscape": on an upright screen the whole stage is turned a quarter,
+// so it works everywhere (browsers only allow locking the orientation in full screen).
+let turned = false, stageW = 0, stageH = 0;
+const stage = document.getElementById('stage');
+function orient() {
+  const iw = innerWidth, ih = innerHeight, turn = !!settings.landscape && ih > iw;
+  const w = turn ? ih : iw, h = turn ? iw : ih;
+  if (turn === turned && w === stageW && h === stageH) return;
+  turned = turn; stageW = w; stageH = h;
+  stage.style.width = w + 'px'; stage.style.height = h + 'px';
+  stage.style.transform = turn ? 'rotate(90deg) translateY(-100%)' : '';
+}
 function resize() {
+  orient();
   dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const oldW = winW, oldH = winH;
   winW = canvas.clientWidth; winH = canvas.clientHeight;
+  // The window changed shape (phone turned, landscape switched, window resized):
+  // a guided view is fitted to the window, so fit it again.
+  if ((winW !== oldW || winH !== oldH) && scene && scene.waypoints.length && guided && (move || current >= 0) && frameNo > 0) {
+    const T = waypointTarget(scene.waypoints[current]);
+    if (move) move.T = T; else setCamAbout(T.cx, T.cy, T.s, T.r);
+  }
   const w = Math.round(winW * dpr), h = Math.round(winH * dpr);
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
 }
@@ -1232,6 +1276,9 @@ function frame(now) {
 
 fetch(BASE + '/scene.json').then(r => r.json()).then(s => {
   scene = s;
+  // The artist's choice at export is the default until the reader changes it.
+  // Needed before the first resize(): the opening view is fitted to the window.
+  if (settings.landscape === undefined) settings.landscape = scene.orientation === 'landscape';
   resize();
   loadAnchors();
   initSettings();

@@ -270,6 +270,20 @@ class Toolbar {
         bool aiConsentPopoverOpen = false;
         bool aiPaymentConsented = false;
 
+        // File > Export > Export for Web (docs/design/WEB_EXPORT.md 3.9).
+        struct WebExportGui {
+            bool open = false;
+            std::string title;
+            std::string siteName;
+            bool landscape = false;
+            // "" = the profile picture when there is one, else the Inkternity icon.
+            std::string iconFile;
+            uint64_t seenRevision = 0;
+        } webExportGui;
+        void open_web_export_gui();
+        void web_export_gui();
+        void start_web_export(int kind, const std::filesystem::path& destination);
+
         struct GridMenu {
             bool popupOpen = false;
             std::string newName;
