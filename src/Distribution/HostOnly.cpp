@@ -1088,6 +1088,7 @@ std::optional<int> dispatch(int argc, char** argv) {
             const std::string a = argv[i];
             if (a == "no-merge") merge = false;
             else if (a == "tri-mesh") WebExportSpike::set_vectors_as_triangles(true);
+            else if (a == "shape-test") WebExportSpike::run_shape_self_test([](const std::string& m) { early_log("[HostOnly] " + m); });
             else if (a.rfind("bake-layer=", 0) == 0) bakeLayer = a.substr(11);
         }
         return run_web_export_spike(std::filesystem::absolute(std::filesystem::path(argv[2]), aec),

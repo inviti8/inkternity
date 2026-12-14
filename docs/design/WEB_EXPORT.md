@@ -222,6 +222,23 @@ nothing is rasterised. Cost: one full-screen pass per such group that is on scre
 - **Settings** (decision 6), kept between visits: sound, keep the artist's framing, detail
   (tile level bias), memory (tile cap), load the next view early, show statistics.
 
+### 3.75 M5: shapes and text (2026-12-14)
+
+- **Shapes.** Any rectangle, polygon or ellipse fill is triangulated: Skia rewrites the path
+  as contours that do not cross, holes are found by containment, `earcut.hpp` (already in
+  `include/`) makes the triangles. An outline is turned into the area it covers by Skia's own
+  stroking (`FillPathWithPaint`, round caps, default joins) and triangulated the same way,
+  drawn after the fill. Still flat-colour vector meshes, sharp at any zoom.
+- **Self-test** (`shape-test` on the command line): star, L shape, curved blob, ellipse and
+  a self-crossing bow tie, each as fill and as outline, compared pixel by pixel with Skia
+  drawing the same path. Straight-edged cases match exactly; curved ones differ in at most
+  102 of 12,000 to 37,000 filled pixels (edge pixels, from cutting curves into segments).
+  No real canvas with an outlined or non-convex shape has been exported yet.
+- **Text.** A text box is drawn by the app's own text code into a tile pyramid (the
+  `bake_layer` path): sharp at the waypoint views that show it, soft when zoomed far past
+  them. Untested: no exported canvas has text, and whether fonts load in the headless
+  export is unknown. Text as glyph outlines (sharp at any zoom) is the later improvement.
+
 ### 3.8 Publishing path: a static site on GitHub Pages (zynx, 2026-12-14)
 
 Pintheon will not be ready in the short term. The first publishing path is a plain static

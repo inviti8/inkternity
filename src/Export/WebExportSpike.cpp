@@ -29,6 +29,9 @@
 #include <include/core/SkMatrix.h>
 #include <include/core/SkPath.h>
 #include <include/pathops/SkPathOps.h>
+#include <include/core/SkPathUtils.h>
+#include <include/core/SkPathBuilder.h>
+#include <include/core/SkPaint.h>
 #include <include/core/SkRect.h>
 #include <include/core/SkImage.h>
 #include <include/core/SkImageInfo.h>
@@ -37,6 +40,8 @@
 #include <include/core/SkStream.h>
 #include <include/encode/SkPngEncoder.h>
 #include <nlohmann/json.hpp>
+#include <earcut.hpp>
+#include <array>
 #include <map>
 
 #include <cmath>
@@ -101,8 +106,8 @@ struct Stats {
     // Layer masks (WEB_EXPORT.md decision 8).
     uint64_t maskedLayers = 0, maskedPieces = 0, maskNotAppliedElements = 0, masksIgnoredAnimated = 0;
     uint64_t bakedLayers = 0, bakedElements = 0, bakeRefused = 0, blendIgnored = 0;
-    uint64_t shapes = 0, shapeOutlinesSkipped = 0, shapesNotConvex = 0;
-    uint64_t audioClips = 0;
+    uint64_t shapes = 0, shapeOutlines = 0;
+    uint64_t audioClips = 0, textBoxes = 0;
     std::vector<std::string> notes;     // what the artist should be told
     uint64_t skipped = 0;
 };
@@ -485,20 +490,23 @@ json finish_mesh(MeshWriter& mw, const std::filesystem::path& dir, const std::st
     return j;
 }
 
-// A closed outline as a polygon: lines as they are, curves cut into short segments.
-// First contour only (rectangles, polygons and ellipses have one).
-std::vector<Vector2f> flatten_outline(const SkPath& path) {
+// Every contour of a path as a polygon: lines as they are, curves cut into short segments.
+std::vector<std::vector<Vector2f>> flatten_contours(const SkPath& path) {
     constexpr int STEPS = 32;
+    std::vector<std::vector<Vector2f>> all;
     std::vector<Vector2f> out;
+    auto finish = [&]() {
+        if (out.size() > 1 && (out.front() - out.back()).norm() < 1e-6f) out.pop_back();
+        if (out.size() >= 3) all.push_back(out);
+        out.clear();
+    };
     SkPath::Iter it(path, false);
     SkPoint p[4];
-    bool started = false;
     for (;;) {
         const SkPath::Verb v = it.next(p);
         if (v == SkPath::kDone_Verb) break;
         if (v == SkPath::kMove_Verb) {
-            if (started) break;
-            started = true;
+            finish();
             out.push_back({p[0].fX, p[0].fY});
         } else if (v == SkPath::kLine_Verb) {
             out.push_back({p[1].fX, p[1].fY});
@@ -516,11 +524,63 @@ std::vector<Vector2f> flatten_outline(const SkPath& path) {
                 out.push_back({a * p[0].fX + b * p[1].fX + c * p[2].fX + d * p[3].fX,
                                a * p[0].fY + b * p[1].fY + c * p[2].fY + d * p[3].fY});
             }
-        } else if (v == SkPath::kClose_Verb) {
-            break;
         }
     }
-    if (out.size() > 1 && (out.front() - out.back()).norm() < 1e-6f) out.pop_back();
+    finish();
+    return all;
+}
+
+bool point_in_polygon(const Vector2f& q, const std::vector<Vector2f>& poly) {
+    bool in = false;
+    for (size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++) {
+        const Vector2f& a = poly[i]; const Vector2f& b = poly[j];
+        if ((a.y() > q.y()) != (b.y() > q.y()) &&
+            q.x() < (b.x() - a.x()) * (q.y() - a.y()) / (b.y() - a.y()) + a.x()) in = !in;
+    }
+    return in;
+}
+
+// Any filled path as triangles (x, y per vertex). Skia first rewrites the path as
+// contours that do not cross (so winding rules and self-intersection are gone);
+// a contour inside an odd number of others is a hole of the one around it.
+void triangulate_path(const SkPath& path, std::vector<float>& tri) {
+    SkPath simple;
+    if (!Simplify(path, &simple)) simple = path;
+    const auto rings = flatten_contours(simple);
+    // Is ring a inside ring b? Rings may touch at a point, so go by most of a's corners.
+    auto inside = [&](size_t a, size_t b) {
+        size_t in = 0;
+        for (const Vector2f& v : rings[a]) in += point_in_polygon(v, rings[b]);
+        return in * 2 > rings[a].size();
+    };
+    std::vector<int> depth(rings.size(), 0);
+    for (size_t i = 0; i < rings.size(); ++i)
+        for (size_t j = 0; j < rings.size(); ++j)
+            if (i != j && inside(i, j)) depth[i]++;
+    using Pt = std::array<float, 2>;
+    for (size_t i = 0; i < rings.size(); ++i) {
+        if (depth[i] % 2) continue;                       // a hole: handled with its outer ring
+        std::vector<std::vector<Pt>> poly(1);
+        std::vector<Pt> flat;
+        for (const Vector2f& v : rings[i]) { poly[0].push_back({v.x(), v.y()}); flat.push_back({v.x(), v.y()}); }
+        for (size_t j = 0; j < rings.size(); ++j) {
+            if (depth[j] != depth[i] + 1 || !inside(j, i)) continue;
+            poly.emplace_back();
+            for (const Vector2f& v : rings[j]) { poly.back().push_back({v.x(), v.y()}); flat.push_back({v.x(), v.y()}); }
+        }
+        for (uint32_t ix : mapbox::earcut<uint32_t>(poly)) { tri.push_back(flat[ix][0]); tri.push_back(flat[ix][1]); }
+    }
+}
+
+// The area a shape's outline covers, as the app strokes it (round caps, Skia's
+// default mitre joins), turned into a fill path.
+SkPath outline_as_fill(const SkPath& path, float strokeWidth) {
+    SkPaint p;
+    p.setStyle(SkPaint::kStroke_Style);
+    p.setStrokeCap(SkPaint::kRound_Cap);
+    p.setStrokeWidth(strokeWidth);
+    SkPath out;
+    skpathutils::FillPathWithPaint(path, p, &out);
     return out;
 }
 
@@ -585,22 +645,72 @@ template <class Shape>
 json export_shape(Ctx& cx, const Shape& sh, const std::string& id) {
     json j;
     const int mode = static_cast<int>(sh.d.fillStrokeMode);     // 0 fill, 1 outline, 2 both
-    if (mode == 1 || mode == 2) cx.st.shapeOutlinesSkipped++;
-    if (mode == 1) return j;
     const SkPath& path = sh.get_shape_path();
-    if (!path.isConvex()) { cx.st.shapesNotConvex++; return j; }
-    const std::vector<Vector2f> pts = flatten_outline(path);
-    if (pts.size() < 3) return j;
-    std::vector<float> tri;
-    for (size_t i = 1; i + 1 < pts.size(); ++i)
-        for (const Vector2f& q : {pts[0], pts[i], pts[i + 1]}) { tri.push_back(q.x()); tri.push_back(q.y()); }
     MeshWriter mw;
-    mw.add_batch(tri, sh.d.fillColor);
+    if (mode == 0 || mode == 2) {
+        std::vector<float> tri;
+        triangulate_path(path, tri);
+        mw.add_batch(tri, sh.d.fillColor);
+    }
+    if ((mode == 1 || mode == 2) && sh.d.strokeWidth > 0.0f) {   // drawn after the fill, as in the app
+        std::vector<float> tri;
+        triangulate_path(outline_as_fill(path, sh.d.strokeWidth), tri);
+        mw.add_batch(tri, sh.d.strokeColor);
+        cx.st.shapeOutlines++;
+    }
     j = finish_mesh(mw, cx.outDir / "mesh", id + ".bin", cx.st);
     if (j.is_null()) return j;
     j["t"] = "mesh";
     cx.st.shapes++;
     return j;
+}
+
+// Self-check for the shape code (command-line "shape-test"): triangulates a few
+// awkward shapes, fills and outlines, and compares the triangles' coverage with
+// Skia drawing the same path. Reports the share of pixels that differ.
+void shape_self_test(const std::function<void(const std::string&)>& log) {
+    struct Case { const char* name; SkPath path; };
+    std::vector<Case> cases;
+    { SkPathBuilder p; for (int i = 0; i < 10; ++i) { const float r = i % 2 ? 60.f : 150.f, a = 0.628318f * i;
+          const SkPoint q{200 + r * std::sin(a), 200 - r * std::cos(a)}; if (i) p.lineTo(q); else p.moveTo(q); } p.close();
+      cases.push_back({"star", p.detach()}); }
+    { SkPathBuilder p; p.moveTo(60, 60); p.lineTo(340, 60); p.lineTo(340, 150); p.lineTo(160, 150); p.lineTo(160, 340); p.lineTo(60, 340); p.close();
+      cases.push_back({"L shape", p.detach()}); }
+    { SkPathBuilder p; p.moveTo(80, 200); p.cubicTo(80, 20, 320, 20, 320, 200); p.cubicTo(320, 300, 240, 260, 200, 200); p.cubicTo(160, 140, 80, 380, 80, 200); p.close();
+      cases.push_back({"curved blob", p.detach()}); }
+    { SkPathBuilder p; p.addOval(SkRect::MakeLTRB(70, 110, 330, 290)); cases.push_back({"ellipse", p.detach()}); }
+    { SkPathBuilder p; p.moveTo(80, 80); p.lineTo(320, 320); p.lineTo(320, 80); p.lineTo(80, 320); p.close();
+      cases.push_back({"bow tie (self-crossing)", p.detach()}); }
+    auto coverage = [](const SkPath& fill, const std::vector<float>* tri) {
+        SkBitmap bm;
+        bm.allocPixels(SkImageInfo::Make(400, 400, kRGBA_8888_SkColorType, kPremul_SkAlphaType));
+        bm.eraseARGB(0, 0, 0, 0);
+        SkCanvas c(bm);
+        SkPaint p; p.setAntiAlias(false); p.setColor(SK_ColorWHITE);
+        if (tri) {
+            SkPathBuilder t;
+            for (size_t i = 0; i + 5 < tri->size(); i += 6) {
+                t.moveTo((*tri)[i], (*tri)[i + 1]); t.lineTo((*tri)[i + 2], (*tri)[i + 3]); t.lineTo((*tri)[i + 4], (*tri)[i + 5]); t.close();
+                c.drawPath(t.detach(), p);
+            }
+        } else c.drawPath(fill, p);
+        return bm;
+    };
+    for (const Case& cs : cases) {
+        for (int outline = 0; outline < 2; ++outline) {
+            const SkPath target = outline ? outline_as_fill(cs.path, 18.0f) : cs.path;
+            std::vector<float> tri;
+            triangulate_path(target, tri);
+            const SkBitmap a = coverage(target, nullptr), b = coverage(target, &tri);
+            int diff = 0, filled = 0;
+            for (int y = 0; y < 400; ++y) for (int x = 0; x < 400; ++x) {
+                const bool pa = *a.getAddr32(x, y) != 0, pb = *b.getAddr32(x, y) != 0;
+                diff += pa != pb; filled += pa;
+            }
+            log(std::string("shape-test ") + cs.name + (outline ? " outline" : " fill") + ": " + std::to_string(tri.size() / 6) +
+                " triangles, " + std::to_string(filled) + " px filled, " + std::to_string(diff) + " px differ");
+        }
+    }
 }
 
 json export_component(Ctx& cx, CanvasComponentContainer& cont) {
@@ -967,6 +1077,14 @@ void export_layer_components(Ctx& cx, DrawingProgramLayerListItem& item, json& c
         if (t == CanvasComponentType::WAYPOINT || t == CanvasComponentType::ARMATURE) continue;
         if (bakeOthers && !is_live_element(t)) { otherRun.push_back(&(*ci.obj)); continue; }
         flushOthers();
+        if (t == CanvasComponentType::TEXTBOX) {
+            // Text is drawn by the app's own text code into a picture (first version:
+            // sharp at the waypoint views that show it, soft if zoomed far past them).
+            json baked = bake_layer(cx, item, {&(*ci.obj)}, "t" + std::to_string(cx.nextId++));
+            if (!baked.is_null() && !baked.empty()) { cx.st.textBoxes++; comps.push_back(std::move(baked)); }
+            else cx.st.skipped++;
+            continue;
+        }
         json c = export_component(cx, *ci.obj);
         if (!c.is_null() && !c.empty()) {
             if (!masks.empty()) { notMaskedHere++; if (is_live_element(t)) liveHere++; }
@@ -1055,6 +1173,7 @@ json export_item(Ctx& cx, DrawingProgramLayerListItem& item, bool animated = fal
 }  // namespace
 
 void set_vectors_as_triangles(bool on) { g_vectorsAsTriangles = on; }
+void run_shape_self_test(const std::function<void(const std::string&)>& log) { shape_self_test(log); }
 
 bool export_world(World& world, const std::filesystem::path& outDir,
                   const std::function<void(const std::string&)>& log, bool mergeRasters,
@@ -1166,8 +1285,8 @@ bool export_world(World& world, const std::filesystem::path& outDir,
     log("drawn to raster for masking: " + std::to_string(s.bakedElements) + " element(s) in " + std::to_string(s.bakedLayers) +
         " raster(s); refused as too large: " + std::to_string(s.bakeRefused) +
         "; blend modes ignored: " + std::to_string(s.blendIgnored));
-    log("shapes: " + std::to_string(s.shapes) + " filled shape(s) exported; outlines not drawn yet: " +
-        std::to_string(s.shapeOutlinesSkipped) + "; non-convex polygons skipped: " + std::to_string(s.shapesNotConvex));
+    log("text boxes turned into pictures: " + std::to_string(s.textBoxes));
+    log("shapes: " + std::to_string(s.shapes) + " exported, " + std::to_string(s.shapeOutlines) + " with an outline");
     for (const std::string& n : s.notes) log("note: " + n);
     log(std::string("vectors written as ") + (g_vectorsAsTriangles ? "triangles" : "points (the player builds the triangles)"));
     log("mesh: " + std::to_string(s.meshFiles) + " files, " + std::to_string(s.meshTris) + " triangles, " +

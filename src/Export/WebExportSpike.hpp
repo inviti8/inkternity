@@ -16,4 +16,6 @@ bool export_world(World& world, const std::filesystem::path& outDir,
 // Test aid: write vector strokes as ready-made triangles (the old way) instead of
 // as points for the player to tessellate. Used to compare the two.
 void set_vectors_as_triangles(bool on);
+// Test aid: checks the shape triangulation against Skia on a few awkward shapes.
+void run_shape_self_test(const std::function<void(const std::string&)>& log);
 }
