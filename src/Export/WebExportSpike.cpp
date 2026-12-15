@@ -1265,6 +1265,7 @@ bool package_site(const std::filesystem::path& outDir, const std::function<void(
     }
     std::string page = read_text(player / "index.html");
     replace_all(page, "{{TITLE}}", html_escape(g_siteTitle));
+    replace_all(page, "{{BUILD}}", build);
     write_bytes(outDir / "index.html", page.data(), page.size());
     std::string sw = read_text(player / "sw.js");
     replace_all(sw, "{{BUILD}}", build);

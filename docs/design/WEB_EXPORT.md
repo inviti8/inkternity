@@ -470,3 +470,20 @@ replaced by the collapse rule.
 - `tools/web-runtime-spike/` — the WebAssembly module (`runtime.cpp`, the Skia stand-in, and
   `build.sh`, which needs the Emscripten SDK). Copy `ink-runtime.js` and `ink-runtime.wasm`
   from `build/web-runtime-spike/` into the export folder beside the player.
+
+### Stale files after a republish (fixed 2026-12-15)
+
+Reported as "high-resolution images do not load in Edge". Cause: the offline cache answered
+cache-first for everything, tiles are named by position (`c0_L0_0_0.png`, same name, other
+content after the canvas changes), and the cache's install step could be fed by the
+browser's own short-lived copy. A browser that had seen an earlier export mixed its page
+and scene with the new export's files, for more than one visit.
+
+Now: the export stamps its build id into `index.html`; the player asks for every file as
+`<file>?v=<build>`; the service worker fetches the page network-first (`no-cache`) and
+fills its shell with `cache: 'reload'`. A tile that fails to load is retried twice.
+
+Checked with a kept Edge profile against a local server: the released player showed the
+old scene for two visits after a republish; the fixed one showed the new scene on the
+first visit. A browser still holding the old player needs one more visit, or its site data
+cleared.

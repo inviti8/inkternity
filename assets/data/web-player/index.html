@@ -76,6 +76,7 @@
     const h = document.getElementById('hud'); h.style.display = 'block'; h.textContent = 'ERROR: ' + e.message + ' @' + e.lineno; });
   addEventListener('unhandledrejection', e => { const h = document.getElementById('hud'); h.style.display = 'block'; h.textContent = 'ERROR: ' + e.reason; });
 </script>
-<script src="player.js"></script>
+<script>window.INK_BUILD = "{{BUILD}}";</script>
+<script src="player.js?v={{BUILD}}"></script>
 </body>
 </html>

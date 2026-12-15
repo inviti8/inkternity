@@ -17,6 +17,10 @@ const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, premulti
 if (!gl) { hud.textContent = 'WebGL2 not available'; throw new Error('no webgl2'); }
 
 const BASE = new URLSearchParams(location.search).get('scene') || '.';
+// Every file is asked for with the export's build id, so a file kept from an
+// earlier export (same name, other content) is never mixed into this one.
+const VER = (window.INK_BUILD && !String(window.INK_BUILD).startsWith('{{')) ? '?v=' + window.INK_BUILD : '';
+const U = path => BASE + '/' + path + VER;
 const IS_MOBILE = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
 // Reader settings (WEB_EXPORT.md decision 6), kept between visits.
 const settings = Object.assign({ sound: true, frame: true, detail: 0, memory: 1, ahead: true, stats: false },
@@ -110,7 +114,7 @@ function pump() {
     if (e.state !== 'queued') continue;
     if (!e.pinned && frameNo - e.used > 30) { tex.delete(e.file); continue; }   // scrolled away before load
     e.state = 'loading'; loading++;
-    fetch(BASE + '/' + e.file).then(r => r.blob())
+    fetch(U(e.file)).then(r => { if (!r.ok) throw new Error(r.status); return r.blob(); })
       .then(b => createImageBitmap(b, { premultiplyAlpha: 'premultiply', colorSpaceConversion: 'none' }))
       .then(bmp => {
         const t = gl.createTexture();
@@ -123,7 +127,13 @@ function pump() {
         e.tex = t; e.bytes = bmp.width * bmp.height * 4; e.w = bmp.width; e.h = bmp.height;
         gpuBytes += e.bytes; e.state = 'ready'; bmp.close();
       })
-      .catch(() => { e.state = 'failed'; })
+      .catch(() => {
+        // A dropped connection should not leave a blurry patch for good: try again, twice.
+        e.tries = (e.tries || 0) + 1;
+        if (e.tries >= 3) { e.state = 'failed'; return; }
+        e.state = 'retry';
+        setTimeout(() => { if (e.state === 'retry') { e.state = 'queued'; queue.push(e); } }, 2500 * e.tries);
+      })
       .finally(() => { loading--; });
   }
 }
@@ -153,8 +163,8 @@ function loadRuntime() {
   if (rtState !== 'none') return;
   rtState = 'loading';
   const s = document.createElement('script');
-  s.src = BASE + '/ink-runtime.js';
-  s.onload = () => InkRuntime({ locateFile: f => BASE + '/' + f })
+  s.src = U('ink-runtime.js');
+  s.onload = () => InkRuntime({ locateFile: f => U(f) })
     .then(m => { RT = m; rtState = 'ready'; for (const [c, buf] of tessWaiting.splice(0)) tessellate(c, buf); },
           () => { rtState = 'failed'; });
   s.onerror = () => { rtState = 'failed'; };
@@ -190,9 +200,9 @@ function slotTex(slot) {
 function loadRig(c) {
   c.rt = { state: 'loading' };
   Promise.all([
-    fetch(BASE + '/fx/' + c.ske).then(r => r.arrayBuffer()),
-    fetch(BASE + '/fx/' + c.atlas).then(r => r.arrayBuffer()),
-    fetch(BASE + '/fx/' + c.tex).then(r => r.blob()).then(b => createImageBitmap(b, BMP)),
+    fetch(U('fx/' + c.ske)).then(r => r.arrayBuffer()),
+    fetch(U('fx/' + c.atlas)).then(r => r.arrayBuffer()),
+    fetch(U('fx/' + c.tex)).then(r => r.blob()).then(b => createImageBitmap(b, BMP)),
   ]).then(([ske, atlas, bmp]) => {
     const [p1, n1] = toHeap(ske), [p2, n2] = toHeap(atlas);
     const id = RT._rig_create(p1, n1, p2, n2, bmp.width, bmp.height);
@@ -210,7 +220,7 @@ function loadRig(c) {
 function loadFx(c) {
   c.rt = { state: 'loading' };
   if (!fxLibs.has(c.lib))
-    fxLibs.set(c.lib, fetch(BASE + '/fx/' + c.lib).then(r => r.arrayBuffer()).then(buf => {
+    fxLibs.set(c.lib, fetch(U('fx/' + c.lib)).then(r => r.arrayBuffer()).then(buf => {
       const [p, n] = toHeap(buf), id = RT._fx_lib_load(p, n);
       RT._free(p);
       return id;
@@ -723,12 +733,12 @@ function loadMesh(c) {
   c.mesh = { state: 'loading' };
   if (c.points) {
     loadRuntime();
-    fetch(BASE + '/mesh/' + c.f).then(r => r.arrayBuffer()).then(buf => {
+    fetch(U('mesh/' + c.f)).then(r => r.arrayBuffer()).then(buf => {
       if (RT) tessellate(c, buf); else tessWaiting.push([c, buf]);
     }).catch(() => { c.mesh = { state: 'failed' }; });
     return;
   }
-  fetch(BASE + '/mesh/' + c.f).then(r => r.arrayBuffer()).then(buf => {
+  fetch(U('mesh/' + c.f)).then(r => r.arrayBuffer()).then(buf => {
     const vbo = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
     gl.bufferData(gl.ARRAY_BUFFER, buf, gl.STATIC_DRAW);
@@ -1144,7 +1154,7 @@ if ('serviceWorker' in navigator && BASE === '.' && (location.protocol === 'http
         const worker = async () => {
           while (next < list.length) {
             const f = list[next++];
-            try { const r = await fetch(f.path); if (!r.ok) failed++; else await r.arrayBuffer(); } catch { failed++; }
+            try { const r = await fetch(f.path + VER); if (!r.ok) failed++; else await r.arrayBuffer(); } catch { failed++; }
             done += f.size;
             state.textContent = Math.round(done / total * 100) + '%';
           }
@@ -1195,7 +1205,7 @@ function applyAudioRule(i) {
 const overClips = new Set();
 function clipFor(file) {
   let a = clips.get(file);
-  if (!a) { a = new Audio(BASE + '/fx/' + file); clips.set(file, a); }
+  if (!a) { a = new Audio(U('fx/' + file)); clips.set(file, a); }
   return a;
 }
 function stopOver() { for (const a of overClips) a.pause(); overClips.clear(); }
@@ -1261,7 +1271,7 @@ function updateOverlay() {
     const b = document.createElement('button');
     b.className = 'choice'; b.style.width = b.style.height = side + 'px';
     if (src.skin) {
-      const img = new Image(); img.src = BASE + '/skins/' + src.skin; img.alt = e.label || src.label || 'Continue'; img.draggable = false;
+      const img = new Image(); img.src = U('skins/' + src.skin); img.alt = e.label || src.label || 'Continue'; img.draggable = false;
       b.appendChild(img);
     } else {
       b.classList.add('plain');
@@ -1369,7 +1379,7 @@ function frame(now) {
   requestAnimationFrame(frame);
 }
 
-fetch(BASE + '/scene.json').then(r => r.json()).then(s => {
+fetch(U('scene.json')).then(r => r.json()).then(s => {
   scene = s;
   // The artist's choice at export is the default until the reader changes it.
   // Needed before the first resize(): the opening view is fitted to the window.
