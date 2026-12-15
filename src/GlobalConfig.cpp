@@ -156,7 +156,8 @@ void GlobalConfig::save_palettes() {
     using json = nlohmann::json;
     json j;
     auto palettesToSave = palettes;
-    palettesToSave.erase(palettesToSave.begin());
+    if(!palettesToSave.empty())
+        palettesToSave.erase(palettesToSave.begin());   // the built-in palette is not saved
     nlohmann::to_json(j, palettesToSave);
     std::stringstream f;
     f << j;
@@ -168,9 +169,11 @@ void GlobalConfig::load_palettes() {
     using json = nlohmann::json;
     try {
         json j(nlohmann::json::parse(read_file_to_string(configPath / "palettes.json")));
-        std::vector<Palette> palettes;
-        j.get_to(palettes);
-        palettes.insert(palettes.end(), palettes.begin(), palettes.end());
+        // The saved palettes follow the built-in one. (This used to read into a
+        // local of the same name and append it to itself, so nothing was loaded.)
+        std::vector<Palette> saved;
+        j.get_to(saved);
+        palettes.insert(palettes.end(), saved.begin(), saved.end());
     } catch(...) {}
 }
 

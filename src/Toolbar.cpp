@@ -2410,6 +2410,16 @@ void Toolbar::color_palette(const char* id, Vector4f* color, const std::function
     auto& gui = main.g.gui;
     auto& io = gui.io;
 
+    // The list always holds the built-in palette first; keep the selection inside it.
+    if(main.conf.palettes.empty()) main.conf.load_palettes();
+    if(paletteData.selectedPalette >= main.conf.palettes.size()) paletteData.selectedPalette = 0;
+    // The buttons below run on a later pass, after this function has returned:
+    // they look the palette up again instead of holding a reference from here.
+    auto selected_colors = [this]() -> std::vector<Vector3f>* {
+        if(paletteData.selectedPalette == 0 || paletteData.selectedPalette >= main.conf.palettes.size()) return nullptr;
+        return &main.conf.palettes[paletteData.selectedPalette].colors;
+    };
+
     gui.new_id(id, [&] {
         auto& palette = main.conf.palettes[paletteData.selectedPalette].colors;
 
@@ -2478,14 +2488,21 @@ void Toolbar::color_palette(const char* id, Vector4f* color, const std::function
                 }
             }) {
                 svg_icon_button(gui, "addcolor", "data/icons/plus.svg", {
-                    .onClick = [&, color] {
-                        std::erase(palette, Vector3f{color->x(), color->y(), color->z()});
-                        palette.emplace_back(color->x(), color->y(), color->z());
+                    .onClick = [this, selected_colors, color] {
+                        auto* colors = selected_colors();
+                        if(!colors || !color) return;
+                        const Vector3f c{color->x(), color->y(), color->z()};
+                        std::erase(*colors, c);
+                        colors->emplace_back(c);
+                        main.g.gui.set_to_layout();
                     }
                 });
                 svg_icon_button(gui, "deletecolor", "data/icons/close.svg", {
-                    .onClick = [&, color] {
-                        std::erase(palette, Vector3f{color->x(), color->y(), color->z()});
+                    .onClick = [this, selected_colors, color] {
+                        auto* colors = selected_colors();
+                        if(!colors || !color) return;
+                        std::erase(*colors, Vector3f{color->x(), color->y(), color->z()});
+                        main.g.gui.set_to_layout();
                     }
                 });
             }
@@ -2508,26 +2525,32 @@ void Toolbar::color_palette(const char* id, Vector4f* color, const std::function
             });
             svg_icon_button(gui, "paletteadd", "data/icons/plus.svg", {
                 .size = 25.0f,
-                .onClick = [&] {
+                .onClick = [this] {
                     paletteData.addingPalette = !paletteData.addingPalette;
+                    main.g.gui.set_to_layout();
                 }
             });
             svg_icon_button(gui, "paletteremove", "data/icons/close.svg", {
                 .size = 25.0f,
-                .onClick = [&] {
-                    main.conf.palettes.erase(main.conf.palettes.begin() + paletteData.selectedPalette);
+                .onClick = [this] {
+                    // The built-in palette (the first) cannot be removed.
+                    if(paletteData.selectedPalette != 0 && paletteData.selectedPalette < main.conf.palettes.size())
+                        main.conf.palettes.erase(main.conf.palettes.begin() + paletteData.selectedPalette);
                     paletteData.selectedPalette = 0;
+                    main.g.gui.set_to_layout();
                 }
             });
         }
         if(paletteData.addingPalette) {
             input_text_field(gui, "paletteinputname", "Name", &paletteData.newPaletteStr);
-            text_button_wide("addpalettebutton", "Create", [&] {
+            text_button_wide("addpalettebutton", "Create", [this] {
                 if(!paletteData.newPaletteStr.empty()) {
                     main.conf.palettes.emplace_back();
                     main.conf.palettes.back().name = paletteData.newPaletteStr;
                     paletteData.selectedPalette = main.conf.palettes.size() - 1;
                     paletteData.addingPalette = false;
+                    paletteData.newPaletteStr.clear();
+                    main.g.gui.set_to_layout();
                 }
             });
         }
