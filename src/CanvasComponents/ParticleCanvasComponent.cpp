@@ -118,11 +118,28 @@ void ParticleCanvasComponent::update(DrawingProgram& drawP) {
     // it won't start, a running one is stopped, and folding the gate into the
     // visibility signal makes it re-trigger cleanly (rising edge) when reopened.
     // ON_TOUCH ignores the gate. Groupless particles keep the gate open.
+    // Resting (animations switched off while drawing): clear the effect once, then
+    // do nothing per frame. lastVisible is dropped so an AUTO effect starts again
+    // when animations come back.
+    if (drawP.animations_paused()) {
+        if (rt->started) {
+            rt->pm->ClearAll();
+            rt->started = false;
+            rt->emptyFrames = 0;
+            drawP.invalidate_cache_at_component(&(*compContainer->objInfo));
+        }
+        rt->lastVisible = false;
+        rt->drawnSinceUpdate = false;
+        pendingTouch = false;
+        pendingStop = false;
+        return;
+    }
     const bool autoGated = (d.playMode == PARTICLE_PLAY_AUTO) && !autoPlayGateOpen;
     if (autoGated && rt->started) {
         rt->pm->ClearAll();     // stop so it replays fresh when the gate reopens
         rt->started = false;
         rt->emptyFrames = 0;
+        drawP.invalidate_cache_at_component(&(*compContainer->objInfo));   // and the last frame goes
     }
     const bool visible = rt->drawnSinceUpdate && !autoGated;
     rt->drawnSinceUpdate = false;
@@ -156,8 +173,12 @@ void ParticleCanvasComponent::update(DrawingProgram& drawP) {
         rt->emptyFrames = (rt->pm->GetParticlesInUse() == 0) ? rt->emptyFrames + 1 : 0;
     }
 
-    // Animated like a GIF: invalidate this component's cache region each frame.
-    drawP.invalidate_cache_at_component(&(*compContainer->objInfo));
+    // Animated like a GIF: repaint this component's cache region each frame, but
+    // only while there is something moving. An effect that has not started, or a
+    // finite one that has burnt out, costs nothing (it used to repaint its region
+    // on every frame for as long as the canvas was open).
+    if (rt->started && rt->emptyFrames <= 16)
+        drawP.invalidate_cache_at_component(&(*compContainer->objInfo));
 }
 
 void ParticleCanvasComponent::draw(SkCanvas* canvas, const DrawData& drawData,

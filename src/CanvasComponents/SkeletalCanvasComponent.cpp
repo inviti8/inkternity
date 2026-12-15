@@ -148,7 +148,9 @@ void SkeletalCanvasComponent::update(DrawingProgram& drawP) {
     //  ON_TOUCH: only while a triggered one-shot is still running — at rest (setup
     //            pose or holding the last frame) it neither ticks nor invalidates,
     //            so a resting rig costs nothing.
-    const bool advancing = (eventDriven || oneShotRunning) ? rig->isPlaying()
+    // With animations switched off while drawing, the rig rests on its current pose.
+    const bool advancing = drawP.animations_paused() ? false
+                         : (eventDriven || oneShotRunning) ? rig->isPlaying()
                          : (d.playMode == SKELETAL_PLAY_AUTO) ? d.playing
                                                               : rig->isPlaying();
 

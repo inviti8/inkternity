@@ -97,6 +97,9 @@ class DrawingProgram {
         // cam-space point (reader-mode tap). No-op without DragonBones.
         // EVENTS.md — hand an event to every listening element (rigs so far).
         void deliver_canvas_event(uint32_t eventId);
+        // True while particle effects and rigs should rest: drawing mode with
+        // "animate while drawing" switched off. Reader mode always plays.
+        bool animations_paused() const;
         void trigger_touch_skeletal(Vector2f camPos);
 
         // ANIMATED_IMPORTS Phase 3 — group→PSD export. Requested from a menu/file-dialog

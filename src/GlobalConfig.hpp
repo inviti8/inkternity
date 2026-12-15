@@ -55,6 +55,9 @@ class GlobalConfig {
         bool showPerformance = false;
         bool checkForUpdates = false;
         bool useNativeFilePicker = true;
+        // Particle effects and rigs play while drawing (they always play in reader
+        // mode). Off: they rest, and cost nothing per frame.
+        bool animateWhileDrawing = true;
 
         // docs/design/C2PA.md §3.1 + §B — the gateway toggle. Hidden
         // by default per the [[feedback-crypto-averse-users]] UX

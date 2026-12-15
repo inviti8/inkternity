@@ -869,6 +869,17 @@ void Toolbar::top_toolbar() {
                                         main.world->readerMode.is_active(), [&] {
                     main.world->readerMode.toggle();
                 });
+                // Particle effects and rigs play while drawing; switch them off when
+                // they slow the canvas down. Reader mode always plays them.
+                if(!main.world->readerMode.is_active())
+                    icon_button_top_toolbar("Animate While Drawing Button", "data/icons/animplay.svg",
+                                            main.conf.animateWhileDrawing, [&] {
+                        main.conf.animateWhileDrawing = !main.conf.animateWhileDrawing;
+                        Logger::get().log("USERINFO", main.conf.animateWhileDrawing
+                            ? "Effects and rigs play while drawing"
+                            : "Effects and rigs rest while drawing (they still play in reader mode)");
+                        main.g.gui.set_to_layout();
+                    });
 
                 // PHASE3 A1.M4 -- brush customization drawer toggle. Visible
                 // only when the active tool is the MyPaint brush; the drawer
@@ -1146,6 +1157,10 @@ void Toolbar::top_toolbar() {
                                 });
 
                                 menu_popup_text_button("events panel", "Events…", [&] { eventsPanelOpen = true; main.g.gui.set_to_layout(); });
+                                menu_popup_text_button("animate while drawing", main.conf.animateWhileDrawing ? "Rest effects and rigs while drawing" : "Play effects and rigs while drawing", [&] {
+                                    main.conf.animateWhileDrawing = !main.conf.animateWhileDrawing;
+                                    main.g.gui.set_to_layout();
+                                });
 
                                 // Export ›  — take content out of the canvas.
                                 menu_group_button(FileMenuSubmenu::EXPORT, "Export", [&] {

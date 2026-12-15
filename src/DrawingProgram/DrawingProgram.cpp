@@ -768,6 +768,10 @@ void DrawingProgram::preupdate_component(CanvasComponentContainer::ObjInfo* objT
         drawCache.preupdate_component(objToCheck);
 }
 
+bool DrawingProgram::animations_paused() const {
+    return !world.main.conf.animateWhileDrawing && !world.readerMode.is_active();
+}
+
 void DrawingProgram::check_updateable_components() {
     for(auto& comp : updateableComponents)
         comp->obj->get_comp().update(*this);
