@@ -5,11 +5,13 @@
 #include "../GUIStuff/Elements/ScrollArea.hpp"
 #include "../C2PA/RegistrationFlow.hpp"
 #include "../C2PA/WalletPanel.hpp"
+#include "../Lobby/Projects.hpp"
 
 class FileSelectScreen : public Screen {
     public:
         FileSelectScreen(MainProgram& m);
         virtual void gui_layout_run() override;
+        virtual void update() override;
         virtual void draw(SkCanvas* canvas) override;
         virtual void input_open_infinipaint_file_callback(const CustomEvents::OpenInfiniPaintFileEvent& openFile) override;
         virtual void input_global_back_button_callback() override;
@@ -18,7 +20,8 @@ class FileSelectScreen : public Screen {
         struct TrashInfo {
             struct TrashFile {
                 SDL_Time trashTime;
-                NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(TrashFile, trashTime)
+                std::string origin;   // the folder it was trashed from (utf-8); "" = the default project
+                NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(TrashFile, trashTime, origin)
             };
             std::unordered_map<std::string, TrashFile> files;
             NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(TrashInfo, files)
@@ -66,6 +69,17 @@ class FileSelectScreen : public Screen {
         // autosave breadcrumbs don't vanish on tab switch or edit-mode
         // refresh.
         void refresh_main_file_list();
+
+        // Projects (src/Lobby/Projects.hpp): the folder the FILES tab shows.
+        Lobby::Projects projects;
+        std::filesystem::path project_path() const;
+        std::string project_title() const;
+        void open_project(const std::string& path);
+        void add_project(const std::filesystem::path& folder, bool linked);
+        void refresh_recent_list();
+        void move_chooser();
+        bool moveChooserOpen = false;
+        std::string newProjectName;
 
         TrashInfo trashInfo;
         std::vector<FileInfo> fileList;
@@ -163,6 +177,7 @@ class FileSelectScreen : public Screen {
 
         enum class SelectedMenu {
             FILES,
+            RECENT,
             TRASH,
             SETTINGS
         } selectedMenu = SelectedMenu::FILES;

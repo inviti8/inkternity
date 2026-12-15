@@ -5,6 +5,15 @@
 - To zoom in/out, use the scroll wheel, or hold the control key and <kbd>MMB</kbd> (pen button 1 on a tablet) and drag the mouse up/down
 - Save your file by going to Menu->Save, or pressing <kbd>Ctrl</kbd> + <kbd>S</kbd>. The shortcut for Save As is <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>S</kbd>. Inkternity saves files with the `.inkternity` extension
 - Open files by going to Menu->Open, or dragging a file into the window. Legacy `.infpnt` files from upstream InfiniPaint open read-only-on-disk; the next save migrates them to `.inkternity` (the original `.infpnt` is left in place). If the dropped file isn't a canvas file, the app assumes you meant to embed it on the canvas as an image
+## Lobby and Projects
+- The lobby (the first screen) lists your canvases. **+** (bottom right) makes a new canvas in the project that is open; the **folder button** beside it opens a canvas from anywhere on disk
+- A **project** is a folder of canvases. Open the menu (top left) to switch between them. **Files** is the default project
+    - **Create project** (type a name first) makes a new project folder inside Inkternity's own saves folder
+    - **Add a folder as a project…** lists any folder on disk as a project, without moving or copying what is in it. Thumbnails for those canvases are kept in Inkternity's data folder, so nothing extra is written into your folder
+    - **Remove this project from the list** removes only the entry; the folder and its canvases stay on disk
+- To move canvases between projects: **⋮ ▸ Edit**, select them, then **Move** and pick the project
+- **Trash** holds canvases from every project for 30 days; **Restore** puts a canvas back in the project it came from (or in Files if that folder is gone)
+- **Recent** lists canvases you opened from outside any project
 ## Online Collaboration
 - Before hosting/connecting, you should go to Menu->Settings->General->Display Name, and change your name that will appear to others online
 - To host the file you're currently on, go to Menu->Host. You'll see two hosting modes:

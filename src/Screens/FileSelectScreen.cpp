@@ -22,7 +22,11 @@
 #include "PhoneDrawingProgramScreen.hpp"
 #include "DesktopDrawingProgramScreen.hpp"
 #include "LoadingScreen.hpp"
+#include <Helpers/Logger.hpp>
 #include <SDL3/SDL_dialog.h>
+#include <optional>
+#include <map>
+#include <mutex>
 #include <SDL3/SDL_misc.h>
 #include <SDL3/SDL_time.h>
 #include <SDL3/SDL_timer.h>
@@ -31,6 +35,13 @@
 
 using namespace GUIStuff;
 using namespace ElementHelpers;
+
+namespace {
+// A folder chosen in the system dialog. The dialog may answer on another thread,
+// so it only leaves the path here; update() picks it up.
+std::mutex g_pendingFolderMutex;
+std::optional<std::string> g_pendingFolder;
+}
 
 FileSelectScreen::FileSelectScreen(MainProgram& m): Screen(m) {
     savePath = main.conf.configPath / "saves";
@@ -48,6 +59,14 @@ FileSelectScreen::FileSelectScreen(MainProgram& m): Screen(m) {
     }
     catch(...) {}
 
+    projects.load(main.conf.configPath);
+    // A project whose folder has gone is kept in the list but not opened.
+    if(!projects.current.empty()) {
+        std::error_code pec;
+        if(!projects.current_project() || !std::filesystem::is_directory(Lobby::from_utf8(projects.current), pec))
+            projects.current.clear();
+    }
+
     refresh_main_file_list();
 
     // Update trash list once to get trash info up to date
@@ -55,8 +74,74 @@ FileSelectScreen::FileSelectScreen(MainProgram& m): Screen(m) {
     update_file_list(trashListTemp, trashPath, true);
 }
 
+std::filesystem::path FileSelectScreen::project_path() const {
+    return projects.current.empty() ? savePath : Lobby::from_utf8(projects.current);
+}
+
+std::string FileSelectScreen::project_title() const {
+    const Lobby::Project* p = projects.current_project();
+    return p ? p->name : std::string("Files");
+}
+
+void FileSelectScreen::open_project(const std::string& path) {
+    projects.current = path;
+    projects.save(main.conf.configPath);
+    selectedMenu = SelectedMenu::FILES;
+    editMode = false;
+    refresh_main_file_list();
+    if(fileViewScrollArea) fileViewScrollArea->reset_scroll();
+}
+
+void FileSelectScreen::add_project(const std::filesystem::path& folder, bool linked) {
+    std::error_code ec;
+    std::filesystem::create_directories(folder, ec);
+    if(!std::filesystem::is_directory(folder, ec)) {
+        Logger::get().log("WORLDFATAL", "Could not use that folder as a project.");
+        return;
+    }
+    const std::string path = Lobby::to_utf8(folder);
+    if(Lobby::is_inside(savePath, folder) && Lobby::is_inside(folder, savePath)) { open_project(""); return; }   // the default project itself
+    if(!projects.has_path(path)) {
+        std::string name = folder.filename().string();
+        if(name.empty()) name = path;
+        projects.projects.push_back(Lobby::Project{name, path, linked});
+    }
+    open_project(path);
+}
+
+void FileSelectScreen::update() {
+    std::optional<std::string> folder;
+    {
+        std::scoped_lock l{g_pendingFolderMutex};
+        folder.swap(g_pendingFolder);
+    }
+    if(folder) {
+        add_project(Lobby::from_utf8(*folder), true);
+        mainMenuOpenAnim->animation_trigger_reverse();
+        main.g.gui.set_to_layout();
+    }
+}
+
+void FileSelectScreen::refresh_recent_list() {
+    fileList.clear();
+    for(const std::string& r : projects.recent) {
+        const std::filesystem::path p = Lobby::from_utf8(r);
+        SDL_PathInfo pathInfo;
+        if(!SDL_GetPathInfo(r.c_str(), &pathInfo)) continue;   // moved or deleted since
+        FileInfo f;
+        f.fileName = p.stem().string();
+        f.fileExtension = p.extension().string();
+        f.basePath = p.parent_path();
+        f.lastModifyTime = pathInfo.modify_time;
+        SDL_DateTime dt;
+        if(SDL_TimeToDateTime(pathInfo.modify_time, &dt, true))
+            f.lastModifyDate = sdl_time_to_nice_access_time(dt, main.conf.dateFormat, main.conf.timeFormat);
+        fileList.emplace_back(f);
+    }
+}
+
 void FileSelectScreen::refresh_main_file_list() {
-    update_file_list(fileList, savePath, false);
+    update_file_list(fileList, project_path(), false);
     // Surface any autosaves left behind by a previous session (process
     // crash, force-quit, OS reboot). Prepended so the artist sees their
     // unprotected work before anything else in the file list.
@@ -190,12 +275,14 @@ void FileSelectScreen::main_display() {
                         .layoutDirection = CLAY_TOP_TO_BOTTOM,
                     },
                 }) {
-                    file_view();
+                    if(moveChooserOpen && editMode) move_chooser();
+                    else file_view();
                     switch(selectedMenu) {
                         case SelectedMenu::FILES:
                             if(!editMode)
                                 create_file_button();
                             break;
+                        case SelectedMenu::RECENT:
                         case SelectedMenu::TRASH:
                             break;
                         case SelectedMenu::SETTINGS:
@@ -651,6 +738,7 @@ void FileSelectScreen::create_file_button() {
                             if(!fileList || !*fileList) return;
                             CustomEvents::emit_event<CustomEvents::OpenInfiniPaintFileEvent>({
                                 .isClient = false,
+                                .saveThumbnail = true,
                                 .filePathSource = std::filesystem::u8path(fileList[0])
                             });
                         }, nullptr, main.window.sdlWindow, filters, 3, nullptr, false);
@@ -662,7 +750,7 @@ void FileSelectScreen::create_file_button() {
                         CustomEvents::emit_event<CustomEvents::OpenInfiniPaintFileEvent>({
                             .isClient = false,
                             .saveThumbnail = true,
-                            .filePathEmptyAutoSaveDir = savePath
+                            .filePathEmptyAutoSaveDir = project_path()
                         });
                     }
                 });
@@ -703,41 +791,68 @@ void FileSelectScreen::move_selected_files(const std::filesystem::path& fromPath
     SDL_Time currentTime;
     SDL_GetCurrentTime(&currentTime);
 
-    std::vector<std::string> toFolderListNames;
-    try {
-        toFolderListNames = glob_path_as_string_list(toPath, "*", 0, [&](const auto& p){ return p.stem().string();});
-    } catch(...) {
-        SDL_CreateDirectory(toPath.string().c_str());
-    }
+    // Names already taken, per destination folder (a restore may go to several).
+    std::map<std::filesystem::path, std::vector<std::string>> takenByFolder;
+    auto taken = [&](const std::filesystem::path& dir) -> std::vector<std::string>& {
+        auto [it, fresh] = takenByFolder.try_emplace(dir);
+        if(fresh) {
+            try {
+                it->second = glob_path_as_string_list(dir, "*", 0, [&](const auto& p){ return p.stem().string();});
+            } catch(...) {
+                SDL_CreateDirectory(dir.string().c_str());
+            }
+        }
+        return it->second;
+    };
 
     for(const FileInfo& f : fileList) {
         if(f.selected) {
-            std::string newFileName = ensure_string_unique(toFolderListNames, f.fileName);
-            toFolderListNames.emplace_back(newFileName);
-            // Preserve the existing extension on move/rename so legacy
-            // .infpnt files don't silently change format-by-association.
-            // First save will migrate to the canonical .inkternity extension.
-            //
             // Source dir is per-entry via f.basePath, not the caller's
             // fromPath, so autosave entries (rooted at autosavePath)
-            // and regular saves (rooted at savePath) can be mixed in
-            // one selection without the rename targeting the wrong
-            // folder. fromPath stays as a fallback for any callers
-            // that pre-date the per-entry basePath field.
+            // and regular saves can be mixed in one selection.
             const std::filesystem::path entryBase =
                 f.basePath.empty() ? fromPath : f.basePath;
+            // Out of the trash, a canvas goes back to the project it came from
+            // when that folder still exists.
+            std::filesystem::path dest = toPath;
+            if(trashMoveType == TrashMoveType::MOVE_OUT_OF_TRASH) {
+                auto it = trashInfo.files.find(f.fileName);
+                std::error_code ec;
+                if(it != trashInfo.files.end() && !it->second.origin.empty() &&
+                   std::filesystem::is_directory(Lobby::from_utf8(it->second.origin), ec))
+                    dest = Lobby::from_utf8(it->second.origin);
+            }
+            auto& names = taken(dest);
+            std::string newFileName = ensure_string_unique(names, f.fileName);
+            names.emplace_back(newFileName);
+            // The extension is kept on a move, so legacy .infpnt files
+            // don't silently change format-by-association.
             std::filesystem::path filePath = entryBase / (f.fileName + f.fileExtension);
-            std::filesystem::path thumbnailPath = entryBase / (f.fileName + ".jpg");
-            std::filesystem::path newFilePath = toPath / (newFileName + f.fileExtension);
-            std::filesystem::path newThumbnailPath = toPath / (newFileName + ".jpg");
-            SDL_RenamePath(filePath.string().c_str(), newFilePath.string().c_str());
-            SDL_RenamePath(thumbnailPath.string().c_str(), newThumbnailPath.string().c_str());
+            std::filesystem::path newFilePath = dest / (newFileName + f.fileExtension);
+            // The thumbnail sits beside the canvas inside Inkternity's own folders,
+            // and in <config>/thumbs for a canvas anywhere else.
+            const std::filesystem::path thumbnailPath = Lobby::thumb_path(main.conf.configPath, filePath);
+            const std::filesystem::path newThumbnailPath = Lobby::thumb_path(main.conf.configPath, newFilePath);
+            if(!SDL_RenamePath(filePath.string().c_str(), newFilePath.string().c_str())) {
+                // Another drive: copy, then remove the original only if the copy landed.
+                if(SDL_CopyFile(filePath.string().c_str(), newFilePath.string().c_str()))
+                    SDL_RemovePath(filePath.string().c_str());
+                else {
+                    Logger::get().log("WORLDFATAL", "Could not move " + f.fileName);
+                    continue;
+                }
+            }
+            if(!SDL_RenamePath(thumbnailPath.string().c_str(), newThumbnailPath.string().c_str())) {
+                if(SDL_CopyFile(thumbnailPath.string().c_str(), newThumbnailPath.string().c_str()))
+                    SDL_RemovePath(thumbnailPath.string().c_str());
+            }
             switch(trashMoveType) {
                 case TrashMoveType::NONE:
                     break;
                 case TrashMoveType::MOVE_TO_TRASH:
                     trashInfo.files[newFileName] = TrashInfo::TrashFile{
-                        .trashTime = currentTime
+                        .trashTime = currentTime,
+                        .origin = (f.isAutosave || entryBase == savePath) ? std::string() : Lobby::to_utf8(entryBase)
                     };
                     break;
                 case TrashMoveType::MOVE_OUT_OF_TRASH:
@@ -760,20 +875,58 @@ void FileSelectScreen::duplicate_selected_files(const std::filesystem::path& inP
         if(f.selected) {
             // Duplicating an orphaned autosave makes no sense — it'd
             // produce a second orphan with no original to recover.
-            // Trash + select-out-of-trash is the right path if the
-            // artist actually wants a copy of the recovered content
-            // promoted to a regular save.
             if(f.isAutosave) continue;
             std::string newFileName = ensure_string_unique(toFolderListNames, f.fileName);
             toFolderListNames.emplace_back(newFileName);
             std::filesystem::path filePath = inPath / (f.fileName + f.fileExtension);
-            std::filesystem::path thumbnailPath = inPath / (f.fileName + ".jpg");
             std::filesystem::path newFilePath = inPath / (newFileName + f.fileExtension);
-            std::filesystem::path newThumbnailPath = inPath / (newFileName + ".jpg");
             SDL_CopyFile(filePath.string().c_str(), newFilePath.string().c_str());
-            SDL_CopyFile(thumbnailPath.string().c_str(), newThumbnailPath.string().c_str());
+            SDL_CopyFile(Lobby::thumb_path(main.conf.configPath, filePath).string().c_str(),
+                         Lobby::thumb_path(main.conf.configPath, newFilePath).string().c_str());
         }
     }
+}
+
+// Edit mode's "Move": pick the project the selected canvases go to.
+void FileSelectScreen::move_chooser() {
+    auto& gui = main.g.gui;
+    fileViewScrollArea = nullptr;
+    gui.new_id("move chooser", [&] {
+        CLAY_AUTO_ID({
+            .layout = {
+                .sizing = {.width = CLAY_SIZING_FIXED(360), .height = CLAY_SIZING_FIT(0)},
+                .childGap = gui.io.theme->childGap1,
+                .layoutDirection = CLAY_TOP_TO_BOTTOM
+            }
+        }) {
+            text_label(gui, "Move " + std::to_string(numberOfSelectedEntries) + (numberOfSelectedEntries == 1 ? " canvas to:" : " canvases to:"));
+            auto target = [&](size_t i, const std::string& name, const std::string& path) {
+                if(path == projects.current) return;
+                gui.new_id(i, [&] {
+                    text_button(gui, "target", name, {
+                        .wide = true,
+                        .onClick = [this, path] {
+                            const std::filesystem::path to = path.empty() ? savePath : Lobby::from_utf8(path);
+                            move_selected_files(project_path(), to, TrashMoveType::NONE);
+                            refresh_main_file_list();
+                            editMode = false;
+                            moveChooserOpen = false;
+                            main.g.gui.set_to_layout();
+                        }
+                    });
+                });
+            };
+            target(0, "Files", "");
+            for(size_t i = 0; i < projects.projects.size(); i++)
+                target(i + 1, projects.projects[i].name, projects.projects[i].path);
+            if(projects.projects.empty())
+                text_label_light(gui, "There are no other projects yet. Make one from the menu at the top left.");
+            text_button(gui, "cancel move", "Cancel", {
+                .wide = true,
+                .onClick = [this] { moveChooserOpen = false; main.g.gui.set_to_layout(); }
+            });
+        }
+    });
 }
 
 void FileSelectScreen::delete_selected_files_in_trash() {
@@ -826,14 +979,18 @@ void FileSelectScreen::edit_action_bar() {
                                 if(actionBarOpenAnim->is_at_end()) {
                                     if(selectedMenu == SelectedMenu::FILES) {
                                         edit_action_bar_button("trash", "data/icons/trash.svg", "Trash", [&] {
-                                            move_selected_files(savePath, trashPath, TrashMoveType::MOVE_TO_TRASH);
+                                            move_selected_files(project_path(), trashPath, TrashMoveType::MOVE_TO_TRASH);
                                             refresh_main_file_list();
                                             editMode = false;
                                         });
                                         edit_action_bar_button("duplicate", "data/icons/RemixIcon/file-copy-line.svg", "Duplicate", [&] {
-                                            duplicate_selected_files(savePath);
+                                            duplicate_selected_files(project_path());
                                             refresh_main_file_list();
                                             editMode = false;
+                                        });
+                                        edit_action_bar_button("move", "data/icons/folder.svg", "Move", [&] {
+                                            moveChooserOpen = true;
+                                            main.g.gui.set_to_layout();
                                         });
                                     }
                                     else if(selectedMenu == SelectedMenu::TRASH) {
@@ -914,7 +1071,10 @@ void FileSelectScreen::title_bar() {
                     });
                     switch(selectedMenu) {
                         case SelectedMenu::FILES:
-                            mutable_text_label(gui, "main screen header text", "Files");
+                            mutable_text_label(gui, "main screen header text", project_title());
+                            break;
+                        case SelectedMenu::RECENT:
+                            mutable_text_label(gui, "main screen header text", "Recent");
                             break;
                         case SelectedMenu::TRASH:
                             mutable_text_label(gui, "main screen header text", "Trash");
@@ -1077,12 +1237,73 @@ void FileSelectScreen::main_menu() {
                             },
                         }) {
                             if(mainMenuOpenAnim->is_at_end()) {
-                                icon_text_transparent_option_selected_button("Files", "data/icons/folder.svg", "Files", selectedMenu == SelectedMenu::FILES, [&] {
-                                    selectedMenu = SelectedMenu::FILES;
-                                    refresh_main_file_list();
+                                icon_text_transparent_option_selected_button("Files", "data/icons/folder.svg", "Files", selectedMenu == SelectedMenu::FILES && projects.current.empty(), [&] {
+                                    open_project("");
+                                    mainMenuOpenAnim->animation_trigger_reverse();
+                                });
+                                // Projects: each is a folder of canvases.
+                                for(size_t pi = 0; pi < projects.projects.size(); pi++) {
+                                    gui.new_id(pi, [&] {
+                                        const std::string path = projects.projects[pi].path;
+                                        icon_text_transparent_option_selected_button("project", "data/icons/folderbold.svg", projects.projects[pi].name.c_str(),
+                                            selectedMenu == SelectedMenu::FILES && projects.current == path, [this, path] {
+                                                std::error_code ec;
+                                                if(!std::filesystem::is_directory(Lobby::from_utf8(path), ec)) {
+                                                    Logger::get().log("WORLDFATAL", "That project's folder is not there any more.");
+                                                    return;
+                                                }
+                                                open_project(path);
+                                                mainMenuOpenAnim->animation_trigger_reverse();
+                                            });
+                                    });
+                                }
+                                icon_text_transparent_option_selected_button("Recent", "data/icons/RemixIcon/refresh-line.svg", "Recent", selectedMenu == SelectedMenu::RECENT, [&] {
+                                    selectedMenu = SelectedMenu::RECENT;
+                                    editMode = false;
+                                    refresh_recent_list();
                                     mainMenuOpenAnim->animation_trigger_reverse();
                                     if(fileViewScrollArea) fileViewScrollArea->reset_scroll();
                                 });
+                                input_text_field(gui, "new project name", "New project", &newProjectName);
+                                text_button(gui, "create project", "Create project", {
+                                    .wide = true,
+                                    .onClick = [this] {
+                                        std::string name = newProjectName;
+                                        // A folder name: drop what a file system will not take.
+                                        std::erase_if(name, [](char ch) { return std::string_view("\\/:*?\"<>|").find(ch) != std::string_view::npos || static_cast<unsigned char>(ch) < 32; });
+                                        while(!name.empty() && (name.back() == ' ' || name.back() == '.')) name.pop_back();
+                                        while(!name.empty() && name.front() == ' ') name.erase(name.begin());
+                                        if(name.empty()) { Logger::get().log("WORLDFATAL", "Give the project a name first."); return; }
+                                        add_project(savePath / Lobby::from_utf8(name), false);
+                                        newProjectName.clear();
+                                        mainMenuOpenAnim->animation_trigger_reverse();
+                                        main.g.gui.set_to_layout();
+                                    }
+                                });
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+                                text_button(gui, "add folder", "Add a folder as a project…", {
+                                    .wide = true,
+                                    .onClick = [this] {
+                                        SDL_ShowOpenFolderDialog([](void*, const char* const* list, int) {
+                                            if(!list || !*list) return;
+                                            std::scoped_lock l{g_pendingFolderMutex};
+                                            g_pendingFolder = std::string(list[0]);
+                                        }, nullptr, main.window.sdlWindow, nullptr, false);
+                                    }
+                                });
+#endif
+                                if(!projects.current.empty()) {
+                                    // Only the entry goes; the folder and its canvases stay on disk.
+                                    text_button(gui, "remove project", "Remove this project from the list", {
+                                        .wide = true,
+                                        .onClick = [this] {
+                                            const std::string cur = projects.current;
+                                            std::erase_if(projects.projects, [&](const Lobby::Project& p) { return p.path == cur; });
+                                            open_project("");
+                                            main.g.gui.set_to_layout();
+                                        }
+                                    });
+                                }
                                 icon_text_transparent_option_selected_button("Trash", "data/icons/trash.svg", "Trash", selectedMenu == SelectedMenu::TRASH, [&] {
                                     selectedMenu = SelectedMenu::TRASH;
                                     update_file_list(fileList, trashPath, true);
@@ -1110,7 +1331,7 @@ void FileSelectScreen::file_view() {
     }
 
     auto& gui = main.g.gui;
-    std::filesystem::path folderPath = (selectedMenu == SelectedMenu::TRASH) ? trashPath : savePath;
+    std::filesystem::path folderPath = (selectedMenu == SelectedMenu::TRASH) ? trashPath : project_path();
 
     auto fileButton = [&] (size_t i, bool isList, const Vector2f& iconSize) {
         // Per-entry basePath wins so autosave entries (rooted at
@@ -1161,7 +1382,7 @@ void FileSelectScreen::file_view() {
                             .layout = { .sizing = {.width = CLAY_SIZING_FIXED(iconSize.x()), .height = CLAY_SIZING_FIXED(iconSize.y()) }},
                         }) {
                             gui.element<ImageDisplay>("ico", ImageDisplay::Data{
-                                .imgPath = entryDir / (fileList[i].fileName + ".jpg"),
+                                .imgPath = Lobby::thumb_path(main.conf.configPath, filePath),
                                 .radius = 20
                             });
                         }
@@ -1196,7 +1417,7 @@ void FileSelectScreen::file_view() {
                             .layout = { .sizing = {.width = CLAY_SIZING_FIXED(iconSize.x()), .height = CLAY_SIZING_FIXED(iconSize.y()) }},
                         }) {
                             gui.element<ImageDisplay>("ico", ImageDisplay::Data{
-                                .imgPath = entryDir / (fileList[i].fileName + ".jpg"),
+                                .imgPath = Lobby::thumb_path(main.conf.configPath, filePath),
                                 .radius = 20
                             });
                         }
@@ -1305,6 +1526,7 @@ void FileSelectScreen::menu_black_box() {
 void FileSelectScreen::start_edit_mode() {
     for(auto& f : fileList)
         f.selected = false;
+    moveChooserOpen = false;
     editMode = true;
 }
 
@@ -1314,6 +1536,17 @@ void FileSelectScreen::input_open_infinipaint_file_callback(const CustomEvents::
     // "Loading…" interstitial so the window isn't a frozen file browser during
     // the load. A buffer-backed open carries a string_view we must consume this
     // frame, so it can't be deferred — fall through to the immediate path.
+    // A canvas from outside the projects is remembered under "Recent".
+    if(openFile.filePathSource.has_value() && !openFile.isClient) {
+        const std::filesystem::path dir = openFile.filePathSource->parent_path();
+        bool known = Lobby::is_inside(dir, main.conf.configPath);
+        for(const auto& p : projects.projects)
+            known = known || Lobby::is_inside(dir, Lobby::from_utf8(p.path));
+        if(!known) {
+            projects.note_recent(*openFile.filePathSource);
+            projects.save(main.conf.configPath);
+        }
+    }
     if(openFile.filePathSource.has_value() && openFile.fileDataBuffer.empty()) {
         main.set_screen([this, openFile] (std::unique_ptr<Screen>) { return std::make_unique<LoadingScreen>(main, openFile); });
         return;

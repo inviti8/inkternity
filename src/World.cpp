@@ -1,3 +1,4 @@
+#include "Lobby/Projects.hpp"
 #include "World.hpp"
 #include "Diagnostics/RenderStats.hpp"
 #include <chrono>
@@ -921,7 +922,7 @@ void World::save_to_file(const std::filesystem::path& filePathToSaveAtRaw, bool 
                     Vector2f imageDimVec{imageDim * 0.5f, imageDim * 0.5f};
                     SCollision::AABB<float> imageBounds{imageCenter - imageDimVec, imageCenter + imageDimVec};
                     world_take_screenshot(main.world, {
-                        .filePath = filePath.parent_path() / (filePath.stem().string() + ".jpg"),
+                        .filePath = Lobby::thumb_path(main.conf.configPath, filePath),
                         .type = WorldScreenshotInfo::ScreenshotType::JPG,
                         .imageSizePixels = {512, 512},
                         .cameraCoords = drawData.cam.c,
