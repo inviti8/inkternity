@@ -1,3 +1,4 @@
+#include "../GUIStuff/Elements/ScrollArea.hpp"
 #include "DrawingProgram.hpp"
 #include "Helpers/Networking/NetLibrary.hpp"
 #include "Tools/DrawingProgramToolBase.hpp"
@@ -664,7 +665,34 @@ void DrawingProgram::tool_options_gui(Toolbar& t) {
             .backgroundColor = convert_vec4<Clay_Color>(io.theme->backColor1),
             .cornerRadius = CLAY_CORNER_RADIUS(io.theme->windowCorners1)
         }) {
-            drawTool->gui_toolbox(t);
+            if (activeToolType == DrawingProgramToolType::WAYPOINT) {
+                // The waypoint panel is tall: keep it inside the window and let it scroll.
+                CLAY_AUTO_ID({
+                    .layout = {
+                        .sizing = {.width = CLAY_SIZING_FIXED(minGUIWidth), .height = CLAY_SIZING_FIT(0, std::max(240.0f, io.windowSize.y() - 150.0f))},
+                        .layoutDirection = CLAY_TOP_TO_BOTTOM
+                    }
+                }) {
+                    gui.clipping_element<ScrollArea>("tool options scroll", ScrollArea::Options{
+                        .scrollVertical = true,
+                        .clipVertical = true,
+                        .scrollbarY = ScrollArea::ScrollbarType::NORMAL,
+                        .innerContent = [&](const ScrollArea::InnerContentParameters&) {
+                            CLAY_AUTO_ID({
+                                .layout = {
+                                    .sizing = {.width = CLAY_SIZING_GROW(0), .height = CLAY_SIZING_FIT(0)},
+                                    .childGap = io.theme->childGap1,
+                                    .layoutDirection = CLAY_TOP_TO_BOTTOM
+                                }
+                            }) {
+                                drawTool->gui_toolbox(t);
+                            }
+                        }
+                    });
+                }
+            }
+            else
+                drawTool->gui_toolbox(t);
         }
     });
 }

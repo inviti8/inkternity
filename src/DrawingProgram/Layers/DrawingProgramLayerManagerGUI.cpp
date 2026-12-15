@@ -533,6 +533,27 @@ void DrawingProgramLayerManagerGUI::setup_list_gui() {
                     });
                 if(open) body();
             };
+            // Everything below scrolls in a box of its own, so a tall set of
+            // properties stays inside the panel instead of running past its edge.
+            const float propsMax = std::max(280.0f, std::max(600.0f, gui.io.windowSize.y() - 120.0f) - 300.0f);
+            CLAY_AUTO_ID({
+                .layout = {
+                    .sizing = {.width = CLAY_SIZING_GROW(0), .height = CLAY_SIZING_FIT(0, propsMax)},
+                    .layoutDirection = CLAY_TOP_TO_BOTTOM
+                }
+            }) {
+            gui.clipping_element<ScrollArea>("layer props scroll", ScrollArea::Options{
+                .scrollVertical = true,
+                .clipVertical = true,
+                .scrollbarY = ScrollArea::ScrollbarType::NORMAL,
+                .innerContent = [&](const ScrollArea::InnerContentParameters&) {
+            CLAY_AUTO_ID({
+                .layout = {
+                    .sizing = {.width = CLAY_SIZING_GROW(0), .height = CLAY_SIZING_FIT(0)},
+                    .childGap = gui.io.theme->childGap1,
+                    .layoutDirection = CLAY_TOP_TO_BOTTOM
+                }
+            }) {
             // Convenience mirror of the on-row action buttons, as their own row at
             // the very top of this panel — the tiny per-row buttons are fiddly to
             // land with a pen, and these full-size ones sit in the settled property
@@ -719,6 +740,8 @@ void DrawingProgramLayerManagerGUI::setup_list_gui() {
                     });
                     // EVENTS.md — events that play the flip-book from its first
                     // frame, and that stop and reset it (whatever the trigger above).
+                    EventsGUI::section(gui, "flipbook events", "flipbook", "Events",
+                        (editingLayerLock->get_flipbook_play_event() ? 1u : 0u) + (editingLayerLock->get_flipbook_stop_event() ? 1u : 0u), [&] {
                     EventsGUI::event_picker(gui, world, "flipbook play event", "Play when", &flipbookPlayEventUi,
                         editingLayerLock->get_flipbook_play_event(), [this](uint32_t id) {
                             auto lk = editingLayer.lock();
@@ -729,6 +752,7 @@ void DrawingProgramLayerManagerGUI::setup_list_gui() {
                             auto lk = editingLayer.lock();
                             if(lk) lk->set_flipbook_events(layerMan, lk->get_flipbook_play_event(), id);
                         });
+                    });
                     // Scale-aware "on view" (AUTO only): hold playback until the
                     // group's content is at least this many screen px across, so a
                     // group nested deep in a zoom stays dormant until it's actually
@@ -923,12 +947,10 @@ void DrawingProgramLayerManagerGUI::setup_list_gui() {
                 }
                 // A layer holding one particle effect: what starts and stops it.
                 if(fxCount == 1) {
-                    collapsing_section("section fx events", "Effect Events", sectionFxOpen, [&] {
-                        DrawingProgram* dp = &layerMan.drawP;
-                        EventsGUI::particle_events(gui, world, static_cast<ParticleCanvasComponent&>(fxInfo->obj->get_comp()), [dp, fxInfo] {
-                            fxInfo->obj->commit_update(*dp);
-                            fxInfo->obj->send_comp_update(*dp, false);
-                        });
+                    DrawingProgram* dp = &layerMan.drawP;
+                    EventsGUI::particle_events(gui, world, static_cast<ParticleCanvasComponent&>(fxInfo->obj->get_comp()), [dp, fxInfo] {
+                        fxInfo->obj->commit_update(*dp);
+                        fxInfo->obj->send_comp_update(*dp, false);
                     });
                 }
                 else if(fxCount > 1)
@@ -941,26 +963,10 @@ void DrawingProgramLayerManagerGUI::setup_list_gui() {
                             rigInfo->obj->commit_update(*dp);
                             rigInfo->obj->send_comp_update(*dp, false);
                         };
-                        // The rest of this panel has a fixed height, so the rig's
-                        // menus get their own scrolling box.
-                        CLAY_AUTO_ID({
-                            .layout = {
-                                .sizing = {.width = CLAY_SIZING_GROW(0), .height = CLAY_SIZING_FIT(0, 420)},
-                                .layoutDirection = CLAY_TOP_TO_BOTTOM
-                            }
-                        }) {
-                            gui.clipping_element<ScrollArea>("rig events scroll", ScrollArea::Options{
-                                .scrollVertical = true,
-                                .clipVertical = true,
-                                .scrollbarY = ScrollArea::ScrollbarType::NORMAL,
-                                .innerContent = [&](const ScrollArea::InnerContentParameters&) {
-                                    CLAY_AUTO_ID({
-                                        .layout = {
-                                            .sizing = {.width = CLAY_SIZING_GROW(0), .height = CLAY_SIZING_FIT(0)},
-                                            .childGap = gui.io.theme->childGap1,
-                                            .layoutDirection = CLAY_TOP_TO_BOTTOM
-                                        }
-                                    }) {
+                        {
+                            {
+                                {
+                                    {
                                         const auto clips = sk.clip_names();
                                         if(clips.size() > 1) {
                                             text_label(gui, "Idle animation:");
@@ -976,7 +982,7 @@ void DrawingProgramLayerManagerGUI::setup_list_gui() {
                                         EventsGUI::rig_events(gui, world, sk, rigChanged);
                                     }
                                 }
-                            });
+                            }
                         }
                     });
                 }
@@ -997,6 +1003,10 @@ void DrawingProgramLayerManagerGUI::setup_list_gui() {
                     }
                 });
             }
+            }   // scrolling content
+                }
+            });
+            }   // scrolling box
         }
     }
 }

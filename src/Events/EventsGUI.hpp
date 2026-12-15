@@ -24,6 +24,11 @@ void fire_rows(GUIStuff::GUIManager& gui, World& world, const char* id, std::str
 void event_picker(GUIStuff::GUIManager& gui, World& world, const char* id, std::string_view label,
                   uint32_t* uiIndex, uint32_t current, const std::function<void(uint32_t)>& onPick);
 
+// A collapsible group for event settings, closed until opened. `key` names its
+// open state (kept for the session); `count` is shown in the header when not 0.
+void section(GUIStuff::GUIManager& gui, const char* id, const std::string& key, const std::string& title, size_t count,
+             const std::function<void()>& body);
+
 // A particle effect's events: what starts it and what stops it.
 void particle_events(GUIStuff::GUIManager& gui, World& world, ParticleCanvasComponent& fx, const std::function<void()>& onChange);
 

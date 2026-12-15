@@ -2123,7 +2123,7 @@ void Toolbar::layer_menu(Element* layerMenuButton) {
         gui.element<LayoutElement>("layer menu", [&] (LayoutElement*, const Clay_ElementId& lId) {
             CLAY(lId, {
                 .layout = {
-                    .sizing = {.width = CLAY_SIZING_FIT(300), .height = CLAY_SIZING_FIT(0, 600) },
+                    .sizing = {.width = CLAY_SIZING_FIT(300), .height = CLAY_SIZING_FIT(0, std::max(600.0f, io.windowSize.y() - 120.0f)) },
                     .padding = CLAY_PADDING_ALL(io.theme->padding1),
                     .childGap = io.theme->childGap1,
                     .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_TOP},

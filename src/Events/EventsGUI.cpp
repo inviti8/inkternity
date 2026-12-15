@@ -138,10 +138,28 @@ void event_picker(GUIManager& gui, World& world, const char* id, std::string_vie
     });
 }
 
+namespace {
+std::map<std::string, bool> g_groupOpen;   // menu state only
+}
+void section(GUIManager& gui, const char* id, const std::string& key, const std::string& title, size_t count,
+             const std::function<void()>& body) {
+    bool* open = &g_groupOpen.try_emplace(key, false).first->second;
+    text_button_with_icon(gui, id, *open ? "data/icons/droparrow.svg" : "data/icons/droparrowclose.svg",
+        count ? title + " (" + std::to_string(count) + ")" : title, {
+        .drawType = SelectableButton::DrawType::TRANSPARENT_ALL,
+        .wide = true,
+        .centered = false,
+        .onClick = [open, &gui] { *open = !*open; gui.set_to_layout(); }
+    });
+    if (*open) body();
+}
+
 void particle_events(GUIManager& gui, World& world, ParticleCanvasComponent& fx, const std::function<void()>& onChange) {
     gui.new_id("particle events", [&] {
-        fire_rows(gui, world, "start", "Start the effect when:", &fx.d.startOn, onChange, false);
-        fire_rows(gui, world, "stop", "Stop the effect when:", &fx.d.stopOn, onChange, false);
+        section(gui, "events group", "particle", "Events", fx.d.startOn.size() + fx.d.stopOn.size(), [&] {
+            fire_rows(gui, world, "start", "Start the effect when:", &fx.d.startOn, onChange, false);
+            fire_rows(gui, world, "stop", "Stop the effect when:", &fx.d.stopOn, onChange, false);
+        });
     });
 }
 
