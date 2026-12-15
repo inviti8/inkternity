@@ -22,6 +22,7 @@
 #include "PhoneDrawingProgramScreen.hpp"
 #include "DesktopDrawingProgramScreen.hpp"
 #include "LoadingScreen.hpp"
+#include <SDL3/SDL_dialog.h>
 #include <SDL3/SDL_misc.h>
 #include <SDL3/SDL_time.h>
 #include <SDL3/SDL_timer.h>
@@ -625,7 +626,7 @@ void FileSelectScreen::create_file_button() {
     gui.set_z_index(gui.get_z_index() + 2, [&] {
         gui.element<LayoutElement>("create file button floating area", [&](LayoutElement*, const Clay_ElementId& lId) {
             CLAY(lId, {
-                .layout = {.sizing = {.width = CLAY_SIZING_FIT(0), .height = CLAY_SIZING_FIT(0)}},
+                .layout = {.sizing = {.width = CLAY_SIZING_FIT(0), .height = CLAY_SIZING_FIT(0)}, .childGap = 6, .layoutDirection = CLAY_LEFT_TO_RIGHT},
                 .floating = {
                     .offset = {-5, -5},
                     .zIndex = gui.get_z_index(),
@@ -636,6 +637,26 @@ void FileSelectScreen::create_file_button() {
                     .attachTo = CLAY_ATTACH_TO_PARENT
                 }
             }) {
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+                // Open a canvas from anywhere on disk, without first opening one from this list.
+                svg_icon_button(gui, "open file button", "data/icons/folder.svg", {
+                    .onClick = [&] {
+                        static const SDL_DialogFileFilter filters[] = {
+                            {"Inkternity Canvas", "inkternity"},
+                            {"InfiniPaint Canvas (legacy)", "infpnt"},
+                            {"Any File", "*"}
+                        };
+                        // The answer may arrive on another thread: only post an event from it.
+                        SDL_ShowOpenFileDialog([](void*, const char* const* fileList, int) {
+                            if(!fileList || !*fileList) return;
+                            CustomEvents::emit_event<CustomEvents::OpenInfiniPaintFileEvent>({
+                                .isClient = false,
+                                .filePathSource = std::filesystem::u8path(fileList[0])
+                            });
+                        }, nullptr, main.window.sdlWindow, filters, 3, nullptr, false);
+                    }
+                });
+#endif
                 svg_icon_button(gui, "add button", "data/icons/plus.svg", {
                     .onClick = [&] {
                         CustomEvents::emit_event<CustomEvents::OpenInfiniPaintFileEvent>({
