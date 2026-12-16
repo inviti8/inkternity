@@ -123,6 +123,7 @@ class Toolbar {
         void brush_customization_menu(GUIStuff::Element* triggerButton);
         void saved_presets_menu(GUIStuff::Element* triggerButton);
         void fx_library_menu(GUIStuff::Element* triggerButton);   // PHASE5.1 M1
+        void fx_import_confirm_gui();   // replacing a particle library: confirm first
         // PHASE3 §4 B.M2 -- avatar tile (clickable image) lives in the
         // top toolbar; popover is its on-click submenu with capture /
         // clear controls. tile() returns the trigger Element so the

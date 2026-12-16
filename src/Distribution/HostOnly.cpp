@@ -543,6 +543,17 @@ int run_recover(const std::filesystem::path& inPath,
         };
         report("before");
         world->drawProg.import_fx_library(fxImport);
+        if (auto& plan = world->drawProg.pendingFxImport) {
+            // What the confirmation dialog would show; the test then confirms.
+            std::string added, missing;
+            for (const auto& n : plan->added) added += (added.empty() ? "" : ", ") + n;
+            for (const auto& n : plan->missing) missing += (missing.empty() ? "" : ", ") + n;
+            Logger::get().log("USERINFO", "confirm: " + plan->libName + ", " + std::to_string(plan->effects) + " effects; new: " +
+                (added.empty() ? "none" : added) + "; missing: " + (missing.empty() ? "none" : missing) + "; moving " + std::to_string(plan->moving));
+            const auto file = plan->file;
+            plan.reset();
+            world->drawProg.import_fx_library(file, true);
+        }
         report("after");
 #ifdef HVYM_HAS_TIMELINEFX_LEGACY
         if (auto* store = world->drawProg.fx_store())

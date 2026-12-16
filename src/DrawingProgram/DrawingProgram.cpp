@@ -1,3 +1,4 @@
+#include <map>
 #include <unordered_set>
 #include <set>
 #include "../GUIStuff/Elements/ScrollArea.hpp"
@@ -1316,7 +1317,7 @@ void DrawingProgram::trigger_touch_flipbooks(Vector2f camPos) {
     layerMan.trigger_touch_flipbooks(world.drawData.cam.c, cCWorld);
 }
 
-void DrawingProgram::import_fx_library(const std::filesystem::path& filePath) {
+void DrawingProgram::import_fx_library(const std::filesystem::path& filePath, bool confirmed) {
 #ifdef HVYM_HAS_TIMELINEFX_LEGACY
     // Host-authored, like dropped effects: a joined (non-server) client may not import.
     if (world.netObjMan.is_connected() && !world.netObjMan.is_server()) {
@@ -1361,6 +1362,34 @@ void DrawingProgram::import_fx_library(const std::filesystem::path& filePath) {
         if (LegacyFxLibrary* old = resolve_fx_library(id))
             for (auto& n : old->topLevelEffectNames()) oldEffects.insert(n);
     const std::string prevActive = fxStore->hasActive() ? fxStore->activeEffect() : std::string();
+
+    // The same bytes as a copy already here: nothing to replace.
+    for (const auto& id : oldIds) {
+        auto r = world.netObjMan.get_obj_temporary_ref_from_id<ResourceData>(id);
+        if (r && r->data && r->data->size() == bytes->size() &&
+            std::memcmp(r->data->data(), bytes->data(), bytes->size()) == 0 && oldIds.size() == 1) {
+            Logger::get().log("USERINFO", libName + " from " + fromFolder + " is the same as the copy already in this canvas; nothing changed.");
+            return;
+        }
+    }
+    // Replacing a library the canvas already has: ask first, showing what changes.
+    if (!oldIds.empty() && !confirmed) {
+        FxImportPlan plan;
+        plan.file = filePath;
+        plan.libName = libName;
+        plan.effects = names.size();
+        for (const auto& n : names)
+            if (!oldEffects.contains(n)) plan.added.push_back(n);
+        std::map<std::string, int> missingCount;
+        for (ParticleCanvasComponent* pc : placed) {
+            if (lib->GetEffect(pc->d.effectName.c_str())) ++plan.moving;
+            else ++missingCount[pc->d.effectName];
+        }
+        for (const auto& [n, k] : missingCount)
+            plan.missing.push_back(n + " (" + std::to_string(k) + " placed)");
+        pendingFxImport = std::move(plan);
+        return;
+    }
 
     // Embed the bytes as a canvas asset (identical bytes give back the same asset).
     auto res = world.rMan.add_resource_file(filePath);

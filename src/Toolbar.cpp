@@ -302,6 +302,8 @@ void Toolbar::layout_run() {
             else if(webExportGui.open)
                 web_export_gui();
 #endif
+            else if(main.world->drawProg.pendingFxImport)
+                fx_import_confirm_gui();
             else if(eventsPanelOpen)
                 center_obstructing_window_gui("Events panel GUI", CLAY_SIZING_FIXED(520), CLAY_SIZING_FIT(0, 640), [&] {
                     gui.clipping_element<ScrollArea>("events panel scroll", ScrollArea::Options{
@@ -1971,6 +1973,50 @@ void Toolbar::stop_displaying_fx_library_menu() {
 // by name with a single active selection (radio-like; ●=active, ○=inactive).
 // Mirrors saved_presets_menu's floating-popup structure. Thumbnails deferred
 // (matching the brush library's name-first approach).
+void Toolbar::fx_import_confirm_gui() {
+    auto& gui = main.g.gui;
+    auto& plan = main.world->drawProg.pendingFxImport;
+    if(!plan) return;
+    center_obstructing_window_gui("FX import confirm GUI", CLAY_SIZING_FIXED(560), CLAY_SIZING_FIT(0), [&] {
+        gui.new_id("fx import confirm", [&] {
+            text_label_centered(gui, "Replace " + plan->libName + "?");
+            text_label_light(gui, "This canvas already has a library called " + plan->libName + ". The file you chose:");
+            text_label(gui, plan->file.parent_path().string());
+            text_label(gui, std::to_string(plan->effects) + " effects");
+            std::string added;
+            for(const auto& n : plan->added) added += (added.empty() ? "" : ", ") + n;
+            text_label(gui, added.empty() ? std::string("No new effects") : "New: " + added);
+            if(!plan->missing.empty()) {
+                std::string missing;
+                for(const auto& n : plan->missing) missing += (missing.empty() ? "" : ", ") + n;
+                text_label_color(gui, "Not in this file: " + missing + ". Is it an older copy?", gui.io.theme->errorColor);
+                text_label_light(gui, "Those placed effects would keep the copy they use now.");
+            }
+            if(plan->moving)
+                text_label(gui, std::to_string(plan->moving) + " placed effect(s) would switch to this file's version, with its settings.");
+            text_label_light(gui, "This cannot be undone.");
+            left_to_right_line_layout(gui, [&] {
+                text_button(gui, "fx replace", "Replace", {
+                    .onClick = [this] {
+                        auto& p = main.world->drawProg.pendingFxImport;
+                        if(!p) return;
+                        const auto file = p->file;
+                        p.reset();
+                        main.world->drawProg.import_fx_library(file, true);
+                        main.g.gui.set_to_layout();
+                    }
+                });
+                text_button(gui, "fx cancel", "Cancel", {
+                    .onClick = [this] {
+                        main.world->drawProg.pendingFxImport.reset();
+                        main.g.gui.set_to_layout();
+                    }
+                });
+            });
+        });
+    });
+}
+
 void Toolbar::fx_library_menu(Element* triggerButton) {
 #ifdef HVYM_HAS_TIMELINEFX_LEGACY
     auto& gui = main.g.gui;

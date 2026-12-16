@@ -89,7 +89,19 @@ class DrawingProgram {
         // PHASE5.1 M0 — import a legacy TimelineFX .eff library: parse + validate,
         // then embed its bytes as a canvas asset (ResourceManager). Host-gated.
         // No-op unless HVYM_HAS_TIMELINEFX_LEGACY.
-        void import_fx_library(const std::filesystem::path& filePath);
+        // A library whose file name is already in the canvas replaces it. Unless
+        // `confirmed`, that replace waits in pendingFxImport for the artist to
+        // confirm (Toolbar shows the dialog), then runs with confirmed = true.
+        void import_fx_library(const std::filesystem::path& filePath, bool confirmed = false);
+        struct FxImportPlan {
+            std::filesystem::path file;
+            std::string libName;
+            size_t effects = 0;                    // in the incoming file
+            std::vector<std::string> added;        // effects the canvas's copy does not have
+            std::vector<std::string> missing;      // placed effects the incoming file lacks ("name (n placed)")
+            size_t moving = 0;                     // placed effects that would switch to the incoming copy
+        };
+        std::optional<FxImportPlan> pendingFxImport;
         // PHASE5.1 polish — trigger any PARTICLE_PLAY_ON_TOUCH effects under a
         // cam-space point (reader-mode tap). No-op without the legacy path.
         void trigger_touch_particles(Vector2f camPos);
