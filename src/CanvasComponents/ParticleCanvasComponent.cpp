@@ -214,6 +214,10 @@ ParticleCanvasComponent::ParticleCanvasComponent() = default;
 ParticleCanvasComponent::~ParticleCanvasComponent() = default;
 
 void ParticleCanvasComponent::trigger_touch() { pendingTouch = true; }
+void ParticleCanvasComponent::set_library(const NetworkingObjects::NetObjID& resourceId) {
+    d.libraryResourceId = resourceId;
+    rt.reset();   // rebuilt from the new library on the next update
+}
 void ParticleCanvasComponent::on_event(uint32_t eventId) {
     auto has = [eventId](const std::vector<EventFireRow>& rows) {
         return std::any_of(rows.begin(), rows.end(), [eventId](const EventFireRow& r) { return r.eventId == eventId; });

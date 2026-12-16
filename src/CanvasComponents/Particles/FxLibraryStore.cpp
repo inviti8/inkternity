@@ -1,3 +1,4 @@
+#include <cctype>
 #include "FxLibraryStore.hpp"
 
 #ifdef HVYM_HAS_TIMELINEFX_LEGACY
@@ -83,6 +84,28 @@ int FxLibraryStore::add(const NetworkingObjects::NetObjID& resourceId, const std
         if (_entries[i].resourceId == resourceId) return static_cast<int>(i);
     _entries.push_back(Entry{resourceId, name, std::move(lib)});
     return static_cast<int>(_entries.size()) - 1;
+}
+
+bool FxLibraryStore::same_name(const std::string& a0, const std::string& b0) {
+    // A panel label may carry " (older version)"; it is the same library.
+    auto base = [](const std::string& x) {
+        const auto k = x.find(" (older version)");
+        return k == std::string::npos ? x : x.substr(0, k);
+    };
+    const std::string a = base(a0), b = base(b0);
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i)
+        if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i]))) return false;
+    return true;
+}
+
+void FxLibraryStore::remove_named_except(const std::string& name, const NetworkingObjects::NetObjID& keep) {
+    const NetworkingObjects::NetObjID activeId =
+        (_activeLibrary >= 0 && _activeLibrary < static_cast<int>(_entries.size())) ? _entries[_activeLibrary].resourceId : NetworkingObjects::NetObjID{};
+    std::erase_if(_entries, [&](const Entry& e) { return same_name(e.name, name) && !(e.resourceId == keep); });
+    _activeLibrary = -1;
+    for (size_t i = 0; i < _entries.size(); ++i)
+        if (_entries[i].resourceId == activeId) _activeLibrary = static_cast<int>(i);
 }
 
 void FxLibraryStore::setActive(int libraryIndex, const std::string& effectName) {

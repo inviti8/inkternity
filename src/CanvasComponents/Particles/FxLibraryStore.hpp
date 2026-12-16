@@ -40,6 +40,12 @@ public:
             std::unique_ptr<LegacyFxLibrary> lib);
 
     const std::vector<Entry>& entries() const { return _entries; }
+
+    // Libraries are matched by file name, ignoring case ("inkternity_fx.eff").
+    static bool same_name(const std::string& a, const std::string& b);
+    // Drop every entry with this name except `keep`. The active selection is
+    // cleared if its library goes; the caller sets a new one.
+    void remove_named_except(const std::string& name, const NetworkingObjects::NetObjID& keep);
     bool empty() const { return _entries.empty(); }
 
     // A small thumbnail of an effect at its peak-population frame (headless

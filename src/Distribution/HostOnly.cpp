@@ -1,3 +1,6 @@
+#include "../CanvasComponents/Particles/LegacyFxLibrary.hpp"
+#include "../CanvasComponents/Particles/FxLibraryStore.hpp"
+#include "../CanvasComponents/ParticleCanvasComponent.hpp"
 #include "HostOnly.hpp"
 
 #include <SDL3/SDL.h>
@@ -438,7 +441,8 @@ int run_host(const Args& args) {
 // (recovery trustworthy) or desynced early (a real serialization bug).
 int run_recover(const std::filesystem::path& inPath,
                 const std::filesystem::path& outPath,
-                const std::filesystem::path& eventSound = {}) {
+                const std::filesystem::path& eventSound = {},
+                const std::filesystem::path& fxImport = {}) {
     early_log("recover: in=" + inPath.string() + " out=" + outPath.string());
     if (!std::filesystem::exists(inPath)) {
         early_log("input canvas does not exist: " + inPath.string());
@@ -522,6 +526,29 @@ int run_recover(const std::filesystem::path& inPath,
             const uint32_t id = world->events.add("sound test");
             world->events.find(id)->audioId = res.get_net_id();
         }
+    }
+    // Test aid (fx-import=<eff>): import a particle library, as File > Import FX
+    // Library does, then list which library copy each placed effect uses.
+    if (!fxImport.empty()) {
+        auto report = [&](const char* when) {
+            std::map<std::string, int> uses;
+            for (auto* oi : world->drawProg.layerMan.get_flattened_component_list()) {
+                if (!oi || oi->obj->get_comp().get_type() != CanvasComponentType::PARTICLE) continue;
+                auto& pc = static_cast<ParticleCanvasComponent&>(oi->obj->get_comp());
+                auto res = world->netObjMan.get_obj_temporary_ref_from_id<ResourceData>(pc.d.libraryResourceId);
+                const std::string key = (res ? res->name + " " + std::to_string(res->data ? res->data->size() : 0) + " bytes" : std::string("MISSING")) + " / " + pc.d.effectName;
+                uses[key]++;
+            }
+            for (const auto& [k, n] : uses) Logger::get().log("USERINFO", std::string(when) + ": " + std::to_string(n) + " x " + k);
+        };
+        report("before");
+        world->drawProg.import_fx_library(fxImport);
+        report("after");
+#ifdef HVYM_HAS_TIMELINEFX_LEGACY
+        if (auto* store = world->drawProg.fx_store())
+            for (const auto& e : store->entries())
+                Logger::get().log("USERINFO", "panel: " + e.name + " (" + std::to_string(e.lib ? e.lib->topLevelEffectNames().size() : 0) + " effects)");
+#endif
     }
     for (const auto& e : world->events.list)
         if (e.has_audio()) {
@@ -1077,11 +1104,13 @@ std::optional<int> dispatch(int argc, char** argv) {
             early_log("usage: --recover-canvas <in-canvas> <out-canvas>");
             return 1;
         }
-        std::filesystem::path sound;
-        for (int i = 4; i < argc; ++i)
+        std::filesystem::path sound, fx;
+        for (int i = 4; i < argc; ++i) {
             if (std::string(argv[i]).rfind("event-sound=", 0) == 0) sound = std::string(argv[i]).substr(12);
+            if (std::string(argv[i]).rfind("fx-import=", 0) == 0) fx = std::string(argv[i]).substr(10);
+        }
         return run_recover(std::filesystem::path(argv[2]),
-                           std::filesystem::path(argv[3]), sound);
+                           std::filesystem::path(argv[3]), sound, fx);
     }
 
     if (cmd == "--waypoint-report") {

@@ -44,6 +44,10 @@ class ParticleCanvasComponent : public CanvasComponent {
         // Request a play (ON_TOUCH effects, or replay any). Picked up next update.
         void trigger_touch();
 
+        // Point the effect at another embedded library (a newer copy of the same
+        // .eff); it is rebuilt from that library on its next update.
+        void set_library(const NetworkingObjects::NetObjID& resourceId);
+
         // Scale-aware "on view": the enclosing Anim-FX group sets this each frame
         // from its apparent on-screen size. When closed (group too small to read),
         // an AUTO effect won't start, and a running one is stopped so it replays

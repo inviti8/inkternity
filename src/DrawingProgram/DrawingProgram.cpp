@@ -1,3 +1,5 @@
+#include <unordered_set>
+#include <set>
 #include "../GUIStuff/Elements/ScrollArea.hpp"
 #include "DrawingProgram.hpp"
 #include "Helpers/Networking/NetLibrary.hpp"
@@ -1137,7 +1139,12 @@ LegacyFxLibrary* DrawingProgram::resolve_fx_library(const NetworkingObjects::Net
     auto lib = std::make_unique<LegacyFxLibrary>();
     if (!lib->loadFromEff(res.data->data(), res.data->size())) return nullptr;
     LegacyFxLibrary* raw = lib.get();
-    fxStore->add(rid, res.name, std::move(lib));
+    // An older copy of a library that has since been imported again (kept for the
+    // placed effects the new copy does not have): say so in the panel.
+    std::string label = res.name;
+    for (const auto& e : fxStore->entries())
+        if (FxLibraryStore::same_name(e.name, res.name)) { label += " (older version)"; break; }
+    fxStore->add(rid, label, std::move(lib));
     return raw;
 }
 #endif
@@ -1329,20 +1336,85 @@ void DrawingProgram::import_fx_library(const std::filesystem::path& filePath) {
         return;
     }
     std::vector<std::string> names = lib->topLevelEffectNames();
-    // Embed the bytes as a canvas asset (dedup-aware; persists in the save).
+    const std::string libName = filePath.filename().string();
+    const std::string fromFolder = filePath.parent_path().string();
+    if (!fxStore) fxStore = std::make_unique<FxLibraryStore>();
+
+    // A library is known by its file name. Find the copies of this one already in
+    // the canvas: in the panel, and behind every placed effect.
+    std::vector<ParticleCanvasComponent*> placed;   // effects that use a copy of this library
+    std::vector<CanvasComponentContainer::ObjInfo*> placedInfo;
+    std::unordered_set<NetworkingObjects::NetObjID> oldIds;
+    for (auto* oi : layerMan.get_flattened_component_list()) {
+        if (!oi || oi->obj->get_comp().get_type() != CanvasComponentType::PARTICLE) continue;
+        auto& pc = static_cast<ParticleCanvasComponent&>(oi->obj->get_comp());
+        auto res = world.netObjMan.get_obj_temporary_ref_from_id<ResourceData>(pc.d.libraryResourceId);
+        if (!res || !FxLibraryStore::same_name(res->name, libName)) continue;
+        placed.push_back(&pc);
+        placedInfo.push_back(oi);
+        oldIds.insert(pc.d.libraryResourceId);
+    }
+    for (const auto& e : fxStore->entries())
+        if (FxLibraryStore::same_name(e.name, libName)) oldIds.insert(e.resourceId);
+    std::unordered_set<std::string> oldEffects;
+    for (const auto& id : oldIds)
+        if (LegacyFxLibrary* old = resolve_fx_library(id))
+            for (auto& n : old->topLevelEffectNames()) oldEffects.insert(n);
+    const std::string prevActive = fxStore->hasActive() ? fxStore->activeEffect() : std::string();
+
+    // Embed the bytes as a canvas asset (identical bytes give back the same asset).
     auto res = world.rMan.add_resource_file(filePath);
     if (!res) {
-        Logger::get().log("WORLDFATAL", "[FxLibrary] could not embed " + filePath.filename().string());
+        Logger::get().log("WORLDFATAL", "[FxLibrary] could not embed " + libName);
         return;
     }
-    if (!fxStore) fxStore = std::make_unique<FxLibraryStore>();
-    int idx = fxStore->add(res.get_net_id(), filePath.filename().string(), std::move(lib));
-    // Default the active selection to the first effect of the first import.
-    if (!fxStore->hasActive() && !names.empty()) fxStore->setActive(idx, names.front());
+    const NetworkingObjects::NetObjID newId = res.get_net_id();
+    if (oldIds.size() == 1 && oldIds.contains(newId)) {
+        Logger::get().log("USERINFO", libName + " from " + fromFolder + " is the same as the copy already in this canvas; nothing changed.");
+        return;
+    }
+
+    // Replace: the new copy takes the name's place in the panel, and every placed
+    // effect moves to it when the new copy still has that effect.
+    fxStore->remove_named_except(libName, newId);
+    int idx = fxStore->add(newId, libName, std::move(lib));
+    LegacyFxLibrary* newLib = fxStore->entries()[idx].lib.get();
+    size_t moved = 0;
+    std::set<std::string> missing;
+    for (size_t i = 0; i < placed.size(); ++i) {
+        ParticleCanvasComponent& pc = *placed[i];
+        if (pc.d.libraryResourceId == newId) continue;
+        if (!newLib->GetEffect(pc.d.effectName.c_str())) { missing.insert(pc.d.effectName); continue; }
+        pc.set_library(newId);
+        placedInfo[i]->obj->commit_update(*this);
+        placedInfo[i]->obj->send_comp_update(*this, false);
+        ++moved;
+    }
+    if (!fxStore->hasActive() && !names.empty()) {
+        const bool keep = std::find(names.begin(), names.end(), prevActive) != names.end();
+        fxStore->setActive(idx, keep ? prevActive : names.front());
+    }
+
     std::string list;
     for (size_t i = 0; i < names.size(); ++i) list += (i ? ", " : "") + names[i];
     Logger::get().log("INFO", "[FxLibrary] imported " + std::to_string(names.size()) +
-                      " effects from " + filePath.filename().string() + ": " + list);
+                      " effects from " + filePath.string() + ": " + list);
+    if (oldIds.empty()) {
+        Logger::get().log("USERINFO", "Imported " + libName + " from " + fromFolder + ": " + std::to_string(names.size()) + " effects.");
+        return;
+    }
+    std::string added;
+    for (const auto& n : names)
+        if (!oldEffects.contains(n)) added += (added.empty() ? "" : ", ") + n;
+    Logger::get().log("USERINFO", "Replaced " + libName + " in this canvas with the copy from " + fromFolder + ". " +
+        std::to_string(names.size()) + " effects" + (added.empty() ? ", none new" : ", new: " + added) + ". " +
+        std::to_string(moved) + " placed effect(s) now use the new copy.");
+    if (!missing.empty()) {
+        std::string m;
+        for (const auto& n : missing) m += (m.empty() ? "" : ", ") + n;
+        Logger::get().log("WORLDFATAL", "Not in the new " + libName + ": " + m +
+            ". Those placed effects keep the older copy.");
+    }
 #else
     (void)filePath;
 #endif
@@ -1401,6 +1473,14 @@ void DrawingProgram::save_file(cereal::PortableBinaryOutputArchive& a) const {
 
 void DrawingProgram::get_used_resources(std::unordered_set<NetworkingObjects::NetObjID>& resourceSet) {
     layerMan.get_used_resources(resourceSet);
+#ifdef HVYM_HAS_TIMELINEFX_LEGACY
+    // A library imported but not yet used by any placed effect is kept too (it
+    // used to be dropped on save). Only the newest copy of a name is listed, so
+    // an older copy goes once nothing placed uses it.
+    if (fxStore)
+        for (const auto& e : fxStore->entries())
+            if (e.name.find(" (older version)") == std::string::npos) resourceSet.insert(e.resourceId);
+#endif
 }
 
 void DrawingProgram::draw(SkCanvas* canvas, const DrawData& drawData) {
