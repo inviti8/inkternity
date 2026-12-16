@@ -1,4 +1,5 @@
 #pragma once
+#include <mutex>
 #include "BrushCustomizationDrawer.hpp"
 #include "SavedPresetsDrawer.hpp"
 #include "HostMode.hpp"
@@ -311,8 +312,14 @@ class Toolbar {
             std::vector<ExtensionFilter> extensionFiltersComplete;
             std::vector<SDL_DialogFileFilter> sdlFileFilters;
             OpenFileSelectorCallback postSelectionFunc;
+            // The system dialog answers on a thread of its own. The answer waits
+            // here and update() acts on it, on the main thread, where the canvas
+            // and the graphics context may be touched.
+            std::mutex pendingMutex;
+            std::optional<std::pair<std::string, int>> pending;   // chosen path, filter index
         };
         static NativeFilePicker nativeFilePicker;
+        void run_pending_file_pick();
 
         RichText::TextData build_paragraph_from_chat_message(const ChatMessage& message, float alpha);
 

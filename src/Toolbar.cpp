@@ -107,11 +107,29 @@ void Toolbar::sdl_open_file_dialog_callback(void* userData, const char * const *
         nativeFilePicker.isOpen = false;
         return;
     }
+    // Not on the main thread here (Windows runs the dialog on its own thread):
+    // saving from this thread raced the frame being drawn and used the graphics
+    // context from a thread that does not own it. Only leave the answer.
+    std::scoped_lock l{nativeFilePicker.pendingMutex};
+    nativeFilePicker.pending = std::pair<std::string, int>{fileList[0], filter};
+}
+
+void Toolbar::run_pending_file_pick() {
+    std::optional<std::pair<std::string, int>> picked;
+    {
+        std::scoped_lock l{nativeFilePicker.pendingMutex};
+        picked.swap(nativeFilePicker.pending);
+    }
+    if(!picked) return;
     ExtensionFilter e;
-    if(filter >= 0)
-        e = nativeFilePicker.extensionFiltersComplete[filter];
-    nativeFilePicker.postSelectionFunc(fileList[0], e);
+    if(picked->second >= 0 && static_cast<size_t>(picked->second) < nativeFilePicker.extensionFiltersComplete.size())
+        e = nativeFilePicker.extensionFiltersComplete[picked->second];
+    // The callback may open another dialog: take it out and reopen the gate first.
+    auto func = std::move(nativeFilePicker.postSelectionFunc);
+    nativeFilePicker.postSelectionFunc = nullptr;
     nativeFilePicker.isOpen = false;
+    if(func) func(std::filesystem::u8path(picked->first), e);
+    main.g.gui.set_to_layout();
 }
 
 void Toolbar::open_file_selector(const std::string& filePickerName, const std::vector<ExtensionFilter>& extensionFilters, OpenFileSelectorCallback postSelectionFunc, const std::string& fileName, bool isSaving) {
@@ -197,6 +215,7 @@ void Toolbar::color_selector_right(Element* button, Vector4f* color, const Color
 }
 
 void Toolbar::update() {
+    run_pending_file_pick();
     std::erase_if(main.logMessages, [&](auto& logM) {
         logM.time.update_time_since();
         if(logM.time > UserLogMessage::FADE_START_TIME) {
