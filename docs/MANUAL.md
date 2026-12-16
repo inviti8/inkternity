@@ -167,13 +167,13 @@
     - **Waypoints**: *Bring the reader here when* — the reader is taken to that waypoint as if a choice button had been pressed (history and Back work as usual; no edge is needed). Combined with a rig's tap event this makes a tap on a character a branch choice
 - **A sound on an event**: in Menu ▸ Events…, *Attach a sound (mp3)* to an event and it plays whenever the event fires. By default it plays once **over** whatever is already playing (so a tap sound does not cut the music). *Loop, as the background sound* makes it replace the background track until the next waypoint applies its own audio rule. *Stops the background sound* silences the current track. Event sounds count toward the 30 MB audio cap
 - Events only run in reader mode (the Test button is the exception). Event edits are saved with the file but are not sent live to collaborators
-## Export for Web
-- **Menu ▸ Export ▸ Export for Web…** turns the saved canvas into a small self-contained web site that plays the waypoint sequence in any modern browser, phone included: camera moves, transitions, branch buttons with skins, audio, flip-books, parallax, particle effects, skeletal rigs and events
+## Save to GitHub (web export)
+- **Menu ▸ Export ▸ Save to GitHub…** turns the saved canvas into a small self-contained web site that plays the waypoint sequence in any modern browser, phone included: camera moves, transitions, branch buttons with skins, audio, flip-books, parallax, particle effects, skeletal rigs and events
 - Save the canvas first; the export reads the saved file. Choose a **title**, optionally **Always landscape** (readers can change it in the page's settings) and a **home-screen icon** (your profile picture by default, else the Inkternity icon)
-- Three destinations:
+- The main destination is GitHub; the same site can also be kept as files:
+    - **GitHub** — publishes to GitHub Pages in *your own* GitHub account. The first time, Inkternity downloads the `gh` and `git` tools if they are not installed and shows a code to enter at github.com to sign in. Each site gets its own public repository (named from the site name) and is served at `https://<account>.github.io/<site-name>/`. Publishing again to the same name replaces the site; a new name makes a new site. Inkternity refuses to overwrite a repository it did not create
     - **Folder** — a complete static site you can host anywhere
     - **Zip** — the same site as one archive
-    - **GitHub** — publishes to GitHub Pages in *your own* GitHub account. The first time, Inkternity downloads the `gh` and `git` tools if they are not installed and shows a code to enter at github.com to sign in. Each site gets its own public repository (named from the site name) and is served at `https://<account>.github.io/<site-name>/`. Publishing again to the same name replaces the site; a new name makes a new site. Inkternity refuses to overwrite a repository it did not create
 - The published page can be **added to the home screen** and **saved for offline** reading from its settings menu
 - Limits: files over 100 MB or sites over 1 GB are reported, since GitHub Pages will not accept them. Blend modes other than normal are not exported
 ## Artist Avatar

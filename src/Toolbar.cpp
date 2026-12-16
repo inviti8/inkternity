@@ -534,7 +534,7 @@ void Toolbar::web_export_gui() {
 
     center_obstructing_window_gui("Web export GUI", CLAY_SIZING_FIXED(520), CLAY_SIZING_FIT(0), [&] {
         gui.new_id("web export gui", [&] {
-            text_label_centered(gui, "Export for Web");
+            text_label_centered(gui, "Save to GitHub");
 
             if(job.running) {
                 text_label(gui, job.status);
@@ -625,11 +625,19 @@ void Toolbar::web_export_gui() {
                         .onClick = [&] { webExportGui.iconFile.clear(); gui.set_to_layout(); }
                     });
 
-                text_label_light(gui, "A complete web site you can host anywhere:");
+                text_label_light(gui, "Puts the canvas online for free in your own GitHub account. Anyone with the link can view it. You need a GitHub account; the first time, your browser opens to sign in.");
+                input_text_field(gui, "web site name", "Site name", &webExportGui.siteName);
+                text_label_light(gui, "Address: https://<your account>.github.io/" + WebPublish::repo_name_from_title(webExportGui.siteName.empty() ? webExportGui.title : webExportGui.siteName) + "/");
+                text_button(gui, "publish github", "Save to GitHub", {
+                    .wide = true,
+                    .onClick = [&] { start_web_export(static_cast<int>(WebExportJob::Kind::Publish), {}); }
+                });
+
+                text_label_light(gui, "Or keep the same web site as files, to host anywhere:");
                 text_button(gui, "export zip", "Save as zip…", {
                     .wide = true,
                     .onClick = [&] {
-                        open_file_selector("Export for Web", {{"Zip archive", "zip"}}, [this](const std::filesystem::path& p, const auto&) {
+                        open_file_selector("Save the web site as a zip", {{"Zip archive", "zip"}}, [this](const std::filesystem::path& p, const auto&) {
                             std::filesystem::path zip = p;
                             if(zip.extension() != ".zip") zip += ".zip";
                             start_web_export(static_cast<int>(WebExportJob::Kind::Zip), zip);
@@ -640,7 +648,7 @@ void Toolbar::web_export_gui() {
                     .wide = true,
                     .onClick = [&] {
                         // The name typed in the dialog becomes the folder.
-                        open_file_selector("Export for Web (name the new folder)", {{"Any File", "*"}}, [this](const std::filesystem::path& p, const auto&) {
+                        open_file_selector("Save the web site (name the new folder)", {{"Any File", "*"}}, [this](const std::filesystem::path& p, const auto&) {
                             std::filesystem::path dir = p;
                             dir.replace_extension();
                             std::error_code ec;
@@ -650,13 +658,6 @@ void Toolbar::web_export_gui() {
                     }
                 });
 
-                text_label_light(gui, "Or put it online for free in your own GitHub account. Anyone with the link can view it. You need a GitHub account; the first time, your browser opens to sign in.");
-                input_text_field(gui, "web site name", "Site name", &webExportGui.siteName);
-                text_label_light(gui, "Address: https://<your account>.github.io/" + WebPublish::repo_name_from_title(webExportGui.siteName.empty() ? webExportGui.title : webExportGui.siteName) + "/");
-                text_button(gui, "publish github", "Publish to GitHub", {
-                    .wide = true,
-                    .onClick = [&] { start_web_export(static_cast<int>(WebExportJob::Kind::Publish), {}); }
-                });
             }
             text_button(gui, "close", "Close", {
                 .wide = true,
@@ -1199,7 +1200,7 @@ void Toolbar::top_toolbar() {
                                     // an external tool. Needs one selected group/layer.
                                     // The whole canvas as a web site: a folder, a zip, or
                                     // published to GitHub Pages (WEB_EXPORT.md 3.9).
-                                    menu_popup_text_button("export web", "Export for Web…", [&] { open_web_export_gui(); });
+                                    menu_popup_text_button("export web", "Save to GitHub…", [&] { open_web_export_gui(); });
                                     menu_popup_text_button("export psd", "Export PSD…", [&] {
                                         open_file_selector("Export PSD", {{"Photoshop Document", "psd"}}, [w = make_weak_ptr(main.world)](const std::filesystem::path& p, const auto& e) {
                                             auto world = w.lock();
