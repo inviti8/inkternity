@@ -411,10 +411,12 @@ function tickEvents(dt) {
 function onArrived() {
   if (arrivedAt === current) return;
   arrivedAt = current;
+  overlayEl.classList.add('settled');        // the forward buttons fade in
   fireRows(scene.waypoints[current].onArrive, 0);
 }
 function onLeaving() {
   pendingEvents = [];                        // delayed events must not fire into a scene already left
+  overlayEl.classList.remove('settled');     // hide the forward buttons until the next arrival
   if (arrivedAt < 0) return;
   const n = scene.waypoints[arrivedAt]; arrivedAt = -1;
   fireRows(n.onLeave, 0);

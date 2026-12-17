@@ -30,6 +30,10 @@
   .choice { box-sizing: border-box; border: 0; padding: 0; background: none; cursor: pointer; flex: none;
             display: flex; align-items: center; justify-content: center; -webkit-tap-highlight-color: transparent; }
   .choice.float { position: absolute; transform: translate(-50%, -50%); }
+  /* Forward buttons stay hidden while the camera travels and fade in once it has
+     settled on the waypoint (same as the app); the back button is always there. */
+  .choice { transition: opacity .4s ease-out; }
+  #overlay:not(.settled) .choice { opacity: 0; pointer-events: none; }
   .choice img { max-width: calc(100% - 4px); max-height: calc(100% - 4px); display: block; }
   .choice:hover img, .choice:active img { outline: 3px solid rgb(242, 217, 115); }
   .choice.plain { background: rgb(51, 51, 61); border: 1.5px solid rgb(224, 176, 64); border-radius: 8px;

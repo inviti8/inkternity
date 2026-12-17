@@ -301,6 +301,7 @@ void ReaderMode::dispatch_event(uint32_t eventId, int depth) {
 void ReaderMode::on_arrived() {
     if (!currentId.has_value() || arrivedId == currentId) return;
     arrivedId = currentId;
+    settledFor = 0.0f;   // the choice buttons fade in from here
     auto ref = world.netObjMan.get_obj_temporary_ref_from_id<Waypoint>(currentId.value());
     if (ref) fire_rows(ref->get_on_arrive());
 }
@@ -429,6 +430,7 @@ void ReaderMode::update(float deltaTime) {
         }
     }
     tick_events(deltaTime);
+    if (arrivedId.has_value()) settledFor += deltaTime;
 
     if (phase == TransitionPhase::IDLE) return;
 
@@ -557,8 +559,14 @@ class BranchChoiceElement : public GUIStuff::Element {
             auto wpRef = world->netObjMan.get_obj_temporary_ref_from_id<Waypoint>(skinSourceId);
             const bool hasSkin = wpRef && wpRef->has_skin();
 
+            // Hidden while the camera travels; fades in once it has settled.
+            drawnAlpha = world->readerMode.choice_buttons_alpha();
+            if (drawnAlpha <= 0.0f) return;
+            const bool fading = drawnAlpha < 1.0f;
+            if (fading) canvas->saveLayerAlphaf(&rect, drawnAlpha);
+
             // Hover/held visual feedback — outline brightens.
-            const bool active = mouseHovering;
+            const bool active = mouseHovering && !fading;
 
             if (hasSkin) {
                 sk_sp<SkImage> img = wpRef->get_button_skin();  // downscaled draw cache
@@ -619,12 +627,23 @@ class BranchChoiceElement : public GUIStuff::Element {
                                        rect.fLeft + 12.0f, rect.fTop + rect.height() * 0.5f + 5.0f,
                                        font, textPaint);
             }
+            if (fading) canvas->restore();
+        }
+
+        // The GUI keeps its last drawing until something asks for a redraw: ask
+        // whenever the fade has moved on since this button was last drawn.
+        void update() override {
+            if (!world) return;
+            if (world->readerMode.choice_buttons_alpha() != drawnAlpha)
+                gui.invalidate_draw_element(this);
         }
 
         void input_mouse_button_callback(const InputManager::MouseButtonCallbackArgs& button) override {
             if (!world) return;
             if (button.button != InputManager::MouseButton::LEFT) return;
             if (!button.down) return;
+            // Not clickable until it has fully faded in (the camera has settled).
+            if (world->readerMode.choice_buttons_alpha() < 1.0f) return;
             // mouseHovering doesn't update reliably for floating elements;
             // hit-test the bounding box directly.
             if (!boundingBox.has_value()) return;
@@ -638,6 +657,7 @@ class BranchChoiceElement : public GUIStuff::Element {
         World* world = nullptr;
         NetworkingObjects::NetObjID targetId{};
         NetworkingObjects::NetObjID skinSourceId{};  // resolved in layout(), reused in clay_draw()
+        float drawnAlpha = -1.0f;                    // fade level at the last draw
         std::optional<std::string> label;
 };
 

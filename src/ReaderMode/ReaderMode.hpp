@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <Helpers/NetworkingObjects/NetObjID.hpp>
 #include <cstdint>
 #include <optional>
@@ -41,6 +42,13 @@ class ReaderMode {
         // navigates to it. No-op at the start.
         void back();
         bool has_history() const { return !history.empty(); }
+        // The forward (choice) buttons stay hidden while the camera travels and
+        // fade in once it has settled on the current waypoint: 0 = hidden, 1 = shown.
+        static constexpr float BUTTON_FADE_SECONDS = 0.4f;
+        float choice_buttons_alpha() const {
+            if (!arrivedId.has_value() || arrivedId != currentId) return 0.0f;
+            return std::clamp(settledFor / BUTTON_FADE_SECONDS, 0.0f, 1.0f);
+        }
 
         // Outgoing edges from the current waypoint, in graph order.
         // Each entry is (target waypoint id, optional edge label).
@@ -146,6 +154,7 @@ class ReaderMode {
         // The waypoint whose arrival events have fired; its leaving events fire
         // when the reader moves on.
         std::optional<NetworkingObjects::NetObjID> arrivedId;
+        float settledFor = 0.0f;   // seconds since the camera settled on arrivedId
         void dispatch_event(uint32_t eventId, int depth);
         void on_arrived();
         void on_leaving();
