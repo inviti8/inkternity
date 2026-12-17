@@ -1,4 +1,5 @@
 #pragma once
+#include <include/core/SkImage.h>
 #include <Helpers/NetworkingObjects/NetObjManager.hpp>
 #include <Helpers/NetworkingObjects/NetObjOrderedList.hpp>
 #include <Helpers/NetworkingObjects/DelayUpdateSerializedClassManager.hpp>
@@ -153,6 +154,12 @@ class DrawingProgramLayerListItem {
         FlipbookTriggerMode get_flipbook_trigger_mode() const;
         bool get_flipbook_invert() const;
         bool is_flipbook_group() const;
+        // Whether drawing this item needs its own offscreen buffer (saveLayer).
+        // Only for what changes the picture: opacity, a blend mode other than
+        // normal, a child with one (folders), or additive/blended content
+        // (particles, rigs). Everything else draws straight onto the canvas, the
+        // same pixels for far less work (a buffer is a full-screen fill + composite).
+        bool needs_isolation() const;
 
         // PHASE10.1 — Anim-FX group (folder): its particle FX travels the folder's
         // MotionPath. See PHASE10.1.md.
@@ -202,7 +209,22 @@ class DrawingProgramLayerListItem {
         uint64_t get_total_memory_bytes() const;
 
         void erase_invalid_components();
+        void drop_reader_cache() const { readerCache = ReaderCache{}; }
     private:
+        // Reader mode only: a heavy layer that never animates (hundreds of
+        // painted pieces, dense vector groups) is drawn once into an image a
+        // little bigger than the screen and reused while the view stays inside
+        // it and the zoom within range; redrawn when it leaves. Turns hundreds
+        // of draws per frame into one. See draw_from_reader_cache.
+        struct ReaderCache {
+            sk_sp<SkImage> image;
+            CoordSpaceHelper cam;           // camera the image was drawn with (pos = its top-left)
+            Vector2i size{0, 0};
+            uint64_t epoch = 0;
+            std::optional<WorldScalar> lastInverseScale;   // to tell zooming in from out
+        };
+        mutable ReaderCache readerCache;
+        bool draw_from_reader_cache(SkCanvas* canvas, const DrawData& dd) const;
         static void write_constructor_func(const NetworkingObjects::NetObjTemporaryPtr<DrawingProgramLayerListItem>& o, cereal::PortableBinaryOutputArchive& a);
         static void read_constructor_func(const NetworkingObjects::NetObjTemporaryPtr<DrawingProgramLayerListItem>& o, cereal::PortableBinaryInputArchive& a, const std::shared_ptr<NetServer::ClientData>& c);
         std::unique_ptr<DrawingProgramLayerFolder> folderData;

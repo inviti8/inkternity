@@ -1,3 +1,5 @@
+#include "../CanvasComponents/CanvasComponentContainer.hpp"
+#include "../CanvasComponents/MyPaintLayerCanvasComponent.hpp"
 #include "ReaderMode.hpp"
 #include "../World.hpp"
 #include "../MainProgram.hpp"
@@ -24,6 +26,76 @@
 #include <algorithm>
 
 ReaderMode::ReaderMode(World& w) : world(w) {}
+ReaderMode::~ReaderMode() { stop_warmup(); }
+
+void ReaderMode::start_warmup() {
+#ifdef HVYM_HAS_LIBMYPAINT
+    stop_warmup();
+    // Others may change the canvas while connected; only warm a canvas that is ours alone.
+    if (world.netObjMan.is_connected()) return;
+    // In reading order: pieces seen from the first waypoints first (waypoint
+    // order approximates it), the rest after.
+    std::vector<SCollision::AABB<WorldScalar>> views;
+    if (auto& nodes = world.wpGraph.get_nodes()) {
+        for (auto& info : *nodes) {
+            const auto& cs = info.obj->get_coords();
+            const auto ws = info.obj->get_window_size();
+            const float w = static_cast<float>(ws.x()), h = static_cast<float>(ws.y());
+            SCollision::AABB<WorldScalar> v{cs.from_space(Vector2f{0.0f, 0.0f}), cs.from_space(Vector2f{0.0f, 0.0f})};
+            for (const Vector2f& p : {Vector2f{w, 0.0f}, Vector2f{0.0f, h}, Vector2f{w, h}}) {
+                const WorldVec q = cs.from_space(p);
+                v.include_aabb_in_bounds(SCollision::AABB<WorldScalar>{q, q});
+            }
+            views.push_back(v);
+        }
+    }
+    std::vector<std::pair<size_t, const MyPaintLayerCanvasComponent*>> order;
+    for (auto* oi : world.drawProg.layerMan.get_flattened_component_list()) {
+        if (!oi || oi->obj->get_comp().get_type() != CanvasComponentType::MYPAINTLAYER) continue;
+        auto& mp = static_cast<const MyPaintLayerCanvasComponent&>(oi->obj->get_comp());
+        if (mp.draw_image_ready()) continue;
+        size_t first = views.size();
+        if (const auto wb = oi->obj->get_world_bounds())
+            for (size_t i = 0; i < views.size(); ++i)
+                if (SCollision::collide(views[i], wb.value())) { first = i; break; }
+        order.emplace_back(first, &mp);
+    }
+    std::stable_sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::vector<const MyPaintLayerCanvasComponent*> todo;
+    for (auto& [first, mp] : order) todo.push_back(mp);
+    if (todo.empty()) return;
+    MyPaintLayerCanvasComponent::clear_warm_requests();
+    warmStop = false;
+    warmThread = std::thread([this, todo = std::move(todo)] {
+        const auto t0 = std::chrono::steady_clock::now();
+        size_t n = 0, next = 0;
+        MyPaintLayerCanvasComponent::warmupRunning = true;
+        for (;;) {
+            if (warmStop) { MyPaintLayerCanvasComponent::warmupRunning = false; return; }
+            // Pieces the screen is waiting for go first.
+            const MyPaintLayerCanvasComponent* mp = MyPaintLayerCanvasComponent::take_warm_request();
+            if (!mp) {
+                if (next >= todo.size()) break;
+                mp = todo[next++];
+            }
+            mp->warm_draw_image();
+            ++n;
+        }
+        MyPaintLayerCanvasComponent::warmupRunning = false;
+        Logger::get().log("INFO", "[reader] prepared " + std::to_string(n) + " painted pieces in " +
+            std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count()) + " ms");
+    });
+#endif
+}
+
+void ReaderMode::stop_warmup() {
+    ++contentEpoch;
+    warmStop = true;
+    if (warmThread.joinable()) warmThread.join();
+#ifdef HVYM_HAS_LIBMYPAINT
+    MyPaintLayerCanvasComponent::clear_warm_requests();
+#endif
+}
 
 void ReaderMode::toggle() {
     set_active(!active);
@@ -87,7 +159,12 @@ void ReaderMode::set_active(bool a) {
             for (auto& info : *nodes)
                 if (info.obj->has_skin()) info.obj->get_button_skin();
         }
+        start_warmup();
     } else {
+        stop_warmup();
+        // Let go of the layer images reader mode cached (GPU memory).
+        for (auto* item : world.drawProg.layerMan.get_flattened_layer_list())
+            if (item) item->drop_reader_cache();
         // AUDIO.md §5 — author mode is unconditionally silent. Clear
         // any pending deferred audio-rule application so toggling
         // back on later starts clean from the new arrival.

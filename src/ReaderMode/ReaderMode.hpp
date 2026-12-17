@@ -1,4 +1,6 @@
 #pragma once
+#include <atomic>
+#include <thread>
 #include <algorithm>
 #include <Helpers/NetworkingObjects/NetObjID.hpp>
 #include <cstdint>
@@ -21,6 +23,16 @@ namespace GUIStuff { class GUIManager; }
 class ReaderMode {
     public:
         explicit ReaderMode(World& w);
+        ~ReaderMode();
+
+        // Painted layers assemble their draw images on a worker thread while
+        // reader mode is open (see MyPaintLayerCanvasComponent::warm_draw_image).
+        // Anything that may change or remove canvas content stops it first.
+        void stop_warmup();
+        // Changes whenever reader mode starts or something may have edited the
+        // canvas (stop_warmup is called first on every such path): image caches
+        // of layer content made in reader mode are only good for one epoch.
+        uint64_t content_epoch() const { return contentEpoch; }
 
         bool is_active() const { return active; }
         void toggle();
@@ -155,6 +167,10 @@ class ReaderMode {
         // when the reader moves on.
         std::optional<NetworkingObjects::NetObjID> arrivedId;
         float settledFor = 0.0f;   // seconds since the camera settled on arrivedId
+        void start_warmup();
+        std::thread warmThread;
+        std::atomic<bool> warmStop{false};
+        uint64_t contentEpoch = 1;
         void dispatch_event(uint32_t eventId, int depth);
         void on_arrived();
         void on_leaving();

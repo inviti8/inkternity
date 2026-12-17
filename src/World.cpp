@@ -402,11 +402,13 @@ void World::set_to_layout_gui_if_focus() {
 }
 
 void World::undo_with_checks() {
+    readerMode.stop_warmup();   // it reads painted layers that undo may change
     if(!clientStillConnecting && !drawProg.prevent_undo_or_redo())
         undo.undo();
 }
 
 void World::redo_with_checks() {
+    readerMode.stop_warmup();
     if(!clientStillConnecting && !drawProg.prevent_undo_or_redo())
         undo.redo();
 }
@@ -428,6 +430,7 @@ void World::input_add_file_to_canvas_callback(const CustomEvents::AddFileToCanva
 }
 
 void World::input_paste_callback(const CustomEvents::PasteEvent& paste) {
+    readerMode.stop_warmup();
     if(!clientStillConnecting)
         drawProg.input_paste_callback(paste);
 }
@@ -440,16 +443,19 @@ void World::input_text_key_callback(const InputManager::KeyCallbackArgs& key) {
         if(key.key == InputManager::KEY_GENERIC_RIGHT) { readerMode.forward(); return; }
         if(key.key == InputManager::KEY_GENERIC_LEFT)  { readerMode.back();    return; }
     }
+    if(key.down) readerMode.stop_warmup();
     if(!clientStillConnecting)
         drawProg.input_text_key_callback(key);
 }
 
 void World::input_text_callback(const InputManager::TextCallbackArgs& text) {
+    readerMode.stop_warmup();
     if(!clientStillConnecting)
         drawProg.input_text_callback(text);
 }
 
 void World::input_drop_file_callback(const InputManager::DropCallbackArgs& drop) {
+    readerMode.stop_warmup();
     if(!clientStillConnecting)
         drawProg.input_drop_file_callback(drop);
 }
@@ -470,6 +476,9 @@ void World::input_key_callback(const InputManager::KeyCallbackArgs& key) {
             if(key.key == InputManager::KEY_GENERIC_RIGHT) { readerMode.forward(); return; }
             if(key.key == InputManager::KEY_GENERIC_LEFT)  { readerMode.back();    return; }
         }
+        // Any other key may edit (delete a selection, a tool shortcut): stop
+        // the painted-layer warm-up first, it reads those layers.
+        if(key.down) readerMode.stop_warmup();
         switch(key.key) {
             case InputManager::KEY_REDO: {
                 if(key.down)

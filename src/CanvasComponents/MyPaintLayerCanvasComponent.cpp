@@ -27,7 +27,74 @@ void MyPaintLayerCanvasComponent::mark_dirty() {
     boundsCacheValid_ = false;
     // Drop the per-component draw cache so the next draw() recomposites
     // from the (now-modified) tile data. See header for rationale.
+    drop_draw_image();
+}
+
+std::atomic<bool> MyPaintLayerCanvasComponent::warmupRunning{false};
+namespace {
+std::mutex g_warmRequestsMutex;
+std::vector<const MyPaintLayerCanvasComponent*> g_warmRequests;
+}
+const MyPaintLayerCanvasComponent* MyPaintLayerCanvasComponent::take_warm_request() {
+    std::scoped_lock l{g_warmRequestsMutex};
+    while (!g_warmRequests.empty()) {
+        const auto* p = g_warmRequests.back();
+        g_warmRequests.pop_back();
+        if (!p->draw_image_ready()) return p;
+    }
+    return nullptr;
+}
+
+void MyPaintLayerCanvasComponent::clear_warm_requests() {
+    std::scoped_lock l{g_warmRequestsMutex};
+    g_warmRequests.clear();
+}
+
+void MyPaintLayerCanvasComponent::drop_draw_image() {
     cachedDrawImage_.reset();
+    std::scoped_lock l{warm_->m};
+    ++warm_->version;
+    warm_->image.reset();
+    warm_->ready = false;
+}
+
+sk_sp<SkImage> MyPaintLayerCanvasComponent::build_draw_image(int& x, int& y) const {
+    const auto bounds = surface_->allocated_tile_bounds_px();
+    if (bounds.empty()) return nullptr;
+    SkBitmap bmp;
+    if (!bmp.tryAllocPixels(SkImageInfo::Make(
+            bounds.w, bounds.h, kRGBA_8888_SkColorType, kUnpremul_SkAlphaType)))
+        return nullptr;
+    bmp.eraseARGB(0, 0, 0, 0);
+    surface_->composite_to_bitmap(bmp, bounds.x, bounds.y);
+    // setImmutable() before asImage() lets Skia share pixel memory
+    // with the resulting SkImage instead of making a defensive
+    // copy. The bitmap goes out of scope after this block; the
+    // SkImage owns the pixel data via the ref-counted backing.
+    bmp.setImmutable();
+    x = bounds.x;
+    y = bounds.y;
+    // Build the mip chain here too (draw() samples with mipmaps): otherwise the
+    // first draw builds it on the main thread, a long freeze for a big image.
+    sk_sp<SkImage> img = bmp.asImage();
+    if (img) {
+        if (sk_sp<SkImage> mipped = img->withDefaultMipmaps()) img = std::move(mipped);
+    }
+    return img;
+}
+
+void MyPaintLayerCanvasComponent::warm_draw_image() const {
+    if (warm_->ready || surface_->allocated_tile_count() == 0) return;
+    const uint64_t v = warm_->version;
+    int x = 0, y = 0;
+    sk_sp<SkImage> img = build_draw_image(x, y);
+    if (!img) return;
+    std::scoped_lock l{warm_->m};
+    if (warm_->version != v || warm_->ready) return;   // the tiles changed meanwhile, or draw() got there first
+    warm_->image = std::move(img);
+    warm_->x = x;
+    warm_->y = y;
+    warm_->ready = true;
 }
 
 void MyPaintLayerCanvasComponent::save(cereal::PortableBinaryOutputArchive& a) const {
@@ -49,6 +116,7 @@ void MyPaintLayerCanvasComponent::save(cereal::PortableBinaryOutputArchive& a) c
 void MyPaintLayerCanvasComponent::load(cereal::PortableBinaryInputArchive& a) {
     surface_->load_tiles_from_archive(a);
     boundsCacheValid_ = false;
+    drop_draw_image();
     a(strokeRecordingValid_);
     float r, g, b;
     a(r, g, b);
@@ -102,6 +170,7 @@ std::unique_ptr<CanvasComponent> MyPaintLayerCanvasComponent::get_data_copy() co
 void MyPaintLayerCanvasComponent::set_data_from(const CanvasComponent& other) {
     const auto& src = static_cast<const MyPaintLayerCanvasComponent&>(other);
     surface_->copy_tiles_from(*src.surface_);
+    drop_draw_image();
     strokeRecordingValid_ = src.strokeRecordingValid_;
     recordedColor_        = src.recordedColor_;
     recordedBaseRadius_   = src.recordedBaseRadius_;
@@ -128,25 +197,31 @@ void MyPaintLayerCanvasComponent::draw(SkCanvas* canvas, const DrawData&, const 
     // own GPU texture cache then handles the upload-once, blit-many
     // pattern across frames.
     if (!cachedDrawImage_) {
-        const auto bounds = surface_->allocated_tile_bounds_px();
-        if (bounds.empty()) return;
-
-        SkBitmap bmp;
-        if (!bmp.tryAllocPixels(SkImageInfo::Make(
-                bounds.w, bounds.h, kRGBA_8888_SkColorType, kUnpremul_SkAlphaType))) {
-            return;
+        {
+            // Assembled ahead of time by the reader-mode warm-up?
+            std::scoped_lock l{warm_->m};
+            if (warm_->image) {
+                cachedDrawImage_ = std::move(warm_->image);
+                cachedDrawX_ = warm_->x;
+                cachedDrawY_ = warm_->y;
+            }
         }
-        bmp.eraseARGB(0, 0, 0, 0);
-        surface_->composite_to_bitmap(bmp, bounds.x, bounds.y);
-
-        // setImmutable() before asImage() lets Skia share pixel memory
-        // with the resulting SkImage instead of making a defensive
-        // copy. The bitmap goes out of scope after this block; the
-        // SkImage owns the pixel data via the ref-counted backing.
-        bmp.setImmutable();
-        cachedDrawImage_ = bmp.asImage();
-        cachedDrawX_ = bounds.x;
-        cachedDrawY_ = bounds.y;
+        if (!cachedDrawImage_ && warmupRunning) {
+            const auto b = surface_->allocated_tile_bounds_px();
+            const SkMatrix& m = canvas->getTotalMatrix();
+            const float onScreen = std::max(b.w, b.h) * std::sqrt(std::abs(m.getScaleX() * m.getScaleY() - m.getSkewX() * m.getSkewY()));
+            if (onScreen < 48.0f) {
+                std::scoped_lock l{g_warmRequestsMutex};
+                if (std::find(g_warmRequests.begin(), g_warmRequests.end(), this) == g_warmRequests.end())
+                    g_warmRequests.push_back(this);
+                return;
+            }
+        }
+        if (!cachedDrawImage_) {
+            cachedDrawImage_ = build_draw_image(cachedDrawX_, cachedDrawY_);
+            if (!cachedDrawImage_) return;
+            warm_->ready = true;
+        }
     }
 
     SkPaint paint;

@@ -54,6 +54,10 @@ struct RenderStats {
         double readerUpdateMs       = 0.0;    // ReaderMode::update (transition state machine)
     };
 
+    // --reader-bench nocache: draw without the reader-mode draw caches (layer
+    // images, vector-group images, skipped layer buffers), to compare pictures.
+    bool disableDrawCaches = false;
+
     Frame live;    // accumulating this frame
     Frame shown;   // last completed frame (overlay reads this)
 

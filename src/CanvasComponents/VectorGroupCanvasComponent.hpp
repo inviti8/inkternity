@@ -16,6 +16,8 @@
 // stroke uses past ~2^14x zoom; the group falls back to its transformed static
 // SkPath there. Normal and pan-zoom rendering is unaffected.
 
+#include <include/core/SkRect.h>
+#include <include/core/SkImage.h>
 #include "CanvasComponent.hpp"
 #include "BrushStrokeTessellation.hpp"   // BrushStrokeCanvasComponentPoint
 #include "../CoordSpaceHelper.hpp"
@@ -93,6 +95,20 @@ class VectorGroupCanvasComponent : public CanvasComponent {
             float alpha;       // < 1 → wrap in saveLayerAlphaf(alpha)
         };
         std::vector<Batch> batches;
+        void draw_batches(SkCanvas* canvas) const;
+
+        // A dense group is tens of thousands of strokes; drawing them all every
+        // frame (canvases with parallax or flip-books skip the canvas cache) is
+        // what slowed reader mode. So the visible part of the group is kept as
+        // an image at a little above screen resolution and reused while the
+        // view stays inside it and the zoom within 2x; outside that it is
+        // redrawn once. Too big to cache (zoomed far in): drawn directly.
+        struct RasterCache {
+            sk_sp<SkImage> image;
+            SkRect objRect = SkRect::MakeEmpty();   // group-object-space area the image covers
+            float scale = 0.0f;                     // image pixels per object unit
+        };
+        mutable RasterCache rasterCache;
         SCollision::AABB<float> bounds;
         std::vector<SCollision::AABB<float>> precheckAABBLevels;
 };

@@ -1,3 +1,4 @@
+#include "../Diagnostics/RenderStats.hpp"
 #include "VectorGroupCanvasComponent.hpp"
 #include "BrushStrokeTessellation.hpp"
 #include "CanvasComponentContainer.hpp"
@@ -6,6 +7,11 @@
 #include <Helpers/ConvertVec.hpp>
 #include <cereal/types/vector.hpp>
 #include <include/core/SkPaint.h>
+#include <include/core/SkSurface.h>
+#ifdef USE_SKIA_BACKEND_GANESH
+    #include <include/gpu/ganesh/SkSurfaceGanesh.h>
+    #include <include/gpu/ganesh/GrRecordingContext.h>
+#endif
 #include <algorithm>
 #include <cmath>
 #include <optional>
@@ -107,6 +113,67 @@ uint64_t VectorGroupCanvasComponent::get_memory_size_bytes() const {
 }
 
 void VectorGroupCanvasComponent::draw(SkCanvas* canvas, const DrawData& drawData, const std::shared_ptr<void>& predrawData) const {
+    if(batches.empty())
+        return;
+    const SkMatrix& m = canvas->getTotalMatrix();
+    SkMatrix inv;
+    // Screenshots and exports draw once, at their own scale: draw the strokes.
+    if(!drawData.takingScreenshot && !RenderStats::get().disableDrawCaches && !m.hasPerspective() && m.invert(&inv)) {
+        // Device pixels per object unit (rotation-proof).
+        const float devScale = std::sqrt(std::abs(m.getScaleX() * m.getScaleY() - m.getSkewX() * m.getSkewY()));
+        const SkRect objBounds = SkRect::MakeLTRB(bounds.min.x(), bounds.min.y(), bounds.max.x(), bounds.max.y());
+        const SkRect visObj = inv.mapRect(SkRect::Make(canvas->getDeviceClipBounds()));
+        SkRect need = objBounds;
+        if(devScale > 0.0f && std::isfinite(devScale) && need.intersect(visObj)) {
+            RasterCache& rc = rasterCache;
+            const bool reuse = rc.image && rc.scale >= devScale * 0.99f && rc.scale <= devScale * 2.0f &&
+                               rc.objRect.contains(need);
+            if(!reuse) {
+                // A margin of half the view on every side, so a pan or a 2x zoom-out
+                // stays inside the image; a quarter above screen resolution keeps
+                // edges as crisp as the directly drawn strokes.
+                constexpr int MAX_SIDE = 4096;
+                const float scale = devScale * 1.25f;
+                SkRect want = visObj;
+                want.outset(visObj.width() * 0.5f, visObj.height() * 0.5f);
+                if(want.intersect(objBounds)) {
+                    const int w = static_cast<int>(std::ceil(want.width() * scale));
+                    const int h = static_cast<int>(std::ceil(want.height() * scale));
+                    rc = RasterCache{};
+                    if(w > 0 && h > 0 && w <= MAX_SIDE && h <= MAX_SIDE) {
+                        const SkImageInfo info = SkImageInfo::MakeN32Premul(w, h);
+                        sk_sp<SkSurface> surf;
+                        // Multisampled, like the window, so the triangles' edges stay smooth.
+#ifdef USE_SKIA_BACKEND_GANESH
+                        if(auto* rctx = canvas->recordingContext())
+                            surf = SkSurfaces::RenderTarget(rctx, skgpu::Budgeted::kYes, info, 4, nullptr);
+#endif
+                        if(!surf) surf = canvas->makeSurface(info);
+                        if(surf) {
+                            SkCanvas* c = surf->getCanvas();
+                            c->clear(SK_ColorTRANSPARENT);
+                            c->scale(scale, scale);
+                            c->translate(-want.left(), -want.top());
+                            draw_batches(c);
+                            rc.image = surf->makeImageSnapshot();
+                            rc.objRect = want;
+                            rc.scale = scale;
+                        }
+                    }
+                }
+            }
+            if(rc.image) {
+                canvas->drawImageRect(rc.image, rc.objRect, SkSamplingOptions(SkFilterMode::kLinear), nullptr);
+                return;
+            }
+        }
+        else if(devScale > 0.0f && std::isfinite(devScale))
+            return;   // nothing of the group is on screen
+    }
+    draw_batches(canvas);
+}
+
+void VectorGroupCanvasComponent::draw_batches(SkCanvas* canvas) const {
     // One drawVertices per batch (a run of same-color opaque strokes, or a single
     // translucent stroke). Positions are already in group-object space; the
     // canvas is at group-object space, so no per-batch transform is needed.
@@ -195,6 +262,7 @@ bool VectorGroupCanvasComponent::erase_along_segments(const std::vector<EraseSeg
 
 void VectorGroupCanvasComponent::initialize_draw_data(DrawingProgram& drawP) {
     batches.clear();
+    rasterCache = RasterCache{};   // the strokes changed: the cached image is stale
     SCollision::ColliderCollection<float> allTriangles;
 
     // Accumulate consecutive same-color opaque strokes into one vertex buffer;

@@ -64,6 +64,9 @@ extern "C" {
 
 #include "MainProgram.hpp"
 #include "Diagnostics/RenderStats.hpp"
+#include <include/core/SkBitmap.h>
+#include <include/core/SkStream.h>
+#include <include/encode/SkPngEncoder.h>
 #include "World.hpp"
 #include <fstream>
 #include <sstream>
@@ -411,6 +414,9 @@ struct ReaderBench {
     bool on = false;
     std::filesystem::path out, canvas;
     std::vector<std::string> hide;  // layer / folder names to hide before the run (to attribute cost)
+    std::filesystem::path shotsDir; // shots=<dir>: a PNG of the window at each stop
+    std::string captureNext;        // file name for the next presented frame
+    std::unordered_set<int> shotTaken;
     std::ofstream f;
     int stage = 0;                  // 0 waiting for the canvas, 1 running
     int framesWithWorld = 0;
@@ -469,6 +475,10 @@ void reader_bench_tick(MainStruct& mS) {
     if(now - b.begin > std::chrono::seconds(600)) { b.f.close(); mS.m->setToQuit = true; return; }
     if(!rest || rm.current_is_transition()) { b.atRest = false; return; }
     if(!b.atRest) { b.atRest = true; b.restSince = now; }
+    if(!b.shotsDir.empty() && wp >= 0 && now - b.restSince > std::chrono::milliseconds(1200) && !b.shotTaken.contains(wp)) {
+        b.shotTaken.insert(wp);
+        b.captureNext = (b.shotsDir / ("wp" + std::to_string(wp) + ".png")).string();
+    }
     if(now - b.restSince < std::chrono::milliseconds(1500)) return;   // sit for a moment, like a reader
     b.visited.insert(rm.get_current());
     for(auto& [target, label] : rm.outgoing_choices()) {
@@ -820,6 +830,8 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
         g_bench.canvas = std::filesystem::canonical(std::filesystem::path(std::u8string_view(reinterpret_cast<char8_t*>(argv[2]))));
         for(int i = 4; i < argc; ++i) {
             const std::string a(argv[i]);
+            if(a == "nocache") { RenderStats::get().disableDrawCaches = true; continue; }
+            if(a.rfind("shots=", 0) == 0) { g_bench.shotsDir = std::filesystem::path(a.substr(6)); std::filesystem::create_directories(g_bench.shotsDir); continue; }
             if(a.rfind("hide=", 0) != 0) continue;
             std::stringstream ss(a.substr(5));
             for(std::string n; std::getline(ss, n, ',');) if(!n.empty()) g_bench.hide.push_back(n);
@@ -1043,6 +1055,16 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
     return SDL_APP_CONTINUE;
 }
 
+void bench_capture(SkSurface* surf) {
+    if(g_bench.captureNext.empty() || !surf) return;
+    SkBitmap bmp;
+    if(bmp.tryAllocPixels(SkImageInfo::MakeN32Premul(surf->width(), surf->height())) && surf->readPixels(bmp, 0, 0)) {
+        SkFILEWStream out(g_bench.captureNext.c_str());
+        SkPngEncoder::Encode(&out, bmp.pixmap(), {});
+    }
+    g_bench.captureNext.clear();
+}
+
 void regular_draw(MainStruct& mS) {
     mS.lastRenderTimePoint = std::chrono::steady_clock::now();
 
@@ -1074,6 +1096,7 @@ void regular_draw(MainStruct& mS) {
             rs.live.swapMs = markPhase();
         #elif USE_BACKEND_OPENGL
             mS.canvas->drawImage(mS.m->window.intermediateSurfaceMSAA->makeTemporaryImage(), 0, 0);
+            bench_capture(mS.m->window.intermediateSurfaceMSAA.get());
             mS.ctx->flushAndSubmit();
             rs.live.flushMs = markPhase();
             SDL_GL_SwapWindow(mS.window);
@@ -1094,6 +1117,7 @@ void regular_draw(MainStruct& mS) {
             mS.m->draw(mS.canvas);
             mS.canvas->restore();
             rs.live.mainDrawMs = markPhase();
+            bench_capture(mS.m->window.nativeSurface.get());
             mS.ctx->flushAndSubmit();
             rs.live.flushMs = markPhase();
             SDL_GL_SwapWindow(mS.window);

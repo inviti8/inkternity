@@ -1,4 +1,6 @@
 #pragma once
+#include <atomic>
+#include <mutex>
 #include "CanvasComponent.hpp"
 #include "Helpers/SCollision.hpp"
 #include <Eigen/Core>
@@ -44,6 +46,19 @@ class MyPaintLayerCanvasComponent : public CanvasComponent {
         // Called by the tool after each end_atomic so cached drawables
         // (currently just the bounds) recompute on the next draw.
         void mark_dirty();
+
+        // Reader mode assembles the draw image on a worker thread ahead of its
+        // first draw; otherwise the first draw does it, a visible freeze when a
+        // big painted piece comes into view mid-transition. Only safe while the
+        // tiles are just being read (reader mode, not connected to others).
+        void warm_draw_image() const;
+        bool draw_image_ready() const { return warm_->ready; }
+        // While the warm-up runs, a piece that is small on screen and not ready
+        // is skipped for a frame or two and handed to the worker to do next,
+        // instead of being assembled on the main thread (a freeze).
+        static std::atomic<bool> warmupRunning;
+        static const MyPaintLayerCanvasComponent* take_warm_request();
+        static void clear_warm_requests();   // pointers may be stale between sessions
 
         // Punch destination-out dabs along the segment localStart -> localEnd.
         // localRadius is in component-local pixels (caller is responsible for
@@ -117,6 +132,17 @@ class MyPaintLayerCanvasComponent : public CanvasComponent {
         mutable sk_sp<SkImage> cachedDrawImage_;
         mutable int cachedDrawX_ = 0;
         mutable int cachedDrawY_ = 0;
+        sk_sp<SkImage> build_draw_image(int& x, int& y) const;
+        // Hand-over from warm_draw_image (worker) to draw (main thread).
+        struct WarmSlot {
+            std::mutex m;
+            sk_sp<SkImage> image;
+            int x = 0, y = 0;
+            std::atomic<uint64_t> version{0};   // bumped when the tiles change
+            std::atomic<bool> ready{false};     // a current draw image exists or waits here
+        };
+        std::unique_ptr<WarmSlot> warm_ = std::make_unique<WarmSlot>();
+        void drop_draw_image();
 
         // PHASE2 M1: stroke recording state. Set on begin_recorded_stroke,
         // appended on record_stroke_sample, dropped on invalidate_recording.

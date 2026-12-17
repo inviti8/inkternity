@@ -1,3 +1,9 @@
+#include "../../Diagnostics/RenderStats.hpp"
+#include <Helpers/Logger.hpp>
+#include <chrono>
+#include "../../CanvasComponents/CanvasComponentContainer.hpp"
+#include <include/core/SkSurface.h>
+#include <functional>
 #include "DrawingProgramLayerListItem.hpp"
 #include "DrawingProgramLayerFolder.hpp"
 #include <cereal/types/string.hpp>
@@ -402,7 +408,8 @@ void DrawingProgramLayerListItem::draw(SkCanvas* canvas, const DrawData& drawDat
             dd = &derived.value();
         }
 
-        if(!drawData.isSVGRender) {
+        const bool isolate = !drawData.isSVGRender && needs_isolation();
+        if(isolate) {
             SkPaint layerPaint;
             layerPaint.setAlphaf(displayData->alpha);
             layerPaint.setBlendMode(serialized_blend_mode_to_sk_blend_mode(displayData->blendMode));
@@ -451,13 +458,143 @@ void DrawingProgramLayerListItem::draw(SkCanvas* canvas, const DrawData& drawDat
             canvas->save();
             if(drawData.main && drawData.main->world)
                 drawData.main->world->drawProg.drawCache.apply_layer_mask_clip(*this, canvas, *dd);
-            layerData->draw(canvas, *dd);
+            const auto t0 = std::chrono::steady_clock::now();
+            if(!draw_from_reader_cache(canvas, *dd))
+                layerData->draw(canvas, *dd);
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            if(ms > 150.0 && !drawData.takingScreenshot)
+                Logger::get().log("INFO", "[draw] layer \"" + get_name() + "\" took " + std::to_string(static_cast<int>(ms)) + " ms");
             canvas->restore();
         }
 
-        if(!drawData.isSVGRender)
+        if(isolate)
             canvas->restore();
     }
+}
+
+bool DrawingProgramLayerListItem::draw_from_reader_cache(SkCanvas* canvas, const DrawData& dd) const {
+    if(RenderStats::get().disableDrawCaches) return false;
+    if(dd.takingScreenshot || dd.isSVGRender || !dd.main || !dd.main->world) return false;
+    const ReaderMode& rm = dd.main->world->readerMode;
+    if(!rm.is_active() || !layerData || !layerData->components) { readerCache = ReaderCache{}; return false; }
+    if(!canvas->recordingContext()) return false;   // GPU only
+    // Heavy and still: only kinds that never change on their own, and enough
+    // of them (or a vector group) to be worth an image.
+    size_t n = 0;
+    bool vectors = false;
+    for(auto& ci : *layerData->components) {
+        switch(ci.obj->get_comp().get_type()) {
+            case CanvasComponentType::MYPAINTLAYER: case CanvasComponentType::BRUSHSTROKE:
+            case CanvasComponentType::RECTANGLE: case CanvasComponentType::ELLIPSE:
+            case CanvasComponentType::TEXTBOX: case CanvasComponentType::WAYPOINT:
+                ++n; break;
+            case CanvasComponentType::VECTORGROUP:
+                ++n; vectors = true; break;
+            default:
+                readerCache = ReaderCache{};
+                return false;   // images (gifs), particles, rigs: drawn live
+        }
+    }
+    if(n < 16 && !vectors) { readerCache = ReaderCache{}; return false; }
+
+    const CoordSpaceHelper& C = dd.cam.c;
+    const Vector2f V = dd.cam.viewingArea;
+    if(!(V.x() > 0.0f && V.y() > 0.0f)) return false;
+    ReaderCache& rc = readerCache;
+    const bool zoomingIn = rc.lastInverseScale && C.inverseScale < rc.lastInverseScale.value();
+    rc.lastInverseScale = C.inverseScale;
+
+    // Screen pixels per cached pixel; the screen view's corners in cached pixels.
+    // While the camera moves a slightly soft image is fine (fewer redraws);
+    // once it settles the image must be at least as sharp as the screen.
+    const bool settled = rm.choice_buttons_alpha() > 0.0f;
+    auto fits = [&]() {
+        if(!rc.image || rc.epoch != rm.content_epoch()) return false;
+        const double r = static_cast<double>(rc.cam.inverseScale / C.inverseScale);
+        if(!(r <= (settled ? 1.02 : 1.7) && r >= 0.45)) return false;
+        for(const Vector2f& p : {Vector2f{0.0f, 0.0f}, Vector2f{V.x(), 0.0f}, Vector2f{0.0f, V.y()}, V}) {
+            const Vector2f q = rc.cam.to_space(C.from_space(p));
+            if(!(q.x() >= 0.0f && q.y() >= 0.0f && q.x() <= rc.size.x() && q.y() <= rc.size.y())) return false;
+        }
+        return true;
+    };
+    if(!fits()) {
+        // Zooming in: finer than the screen, little margin. Otherwise (zooming
+        // out, panning, still): screen resolution, a wide margin.
+        double k = zoomingIn ? 1.3 : 1.0;
+        const float m = zoomingIn ? 0.15f : 0.35f;
+        constexpr float MAX_SIDE = 6144.0f;
+        const float side = std::max(V.x(), V.y()) * (1.0f + 2.0f * m);
+        if(side * k > MAX_SIDE) k = MAX_SIDE / side;
+        if(k < 0.75) { rc = ReaderCache{}; return false; }   // screen too large to cache sensibly
+        const WorldVec origin = C.from_space(Vector2f{-m * V.x(), -m * V.y()});
+        const CoordSpaceHelper R(origin, k == 1.0 ? C.inverseScale : C.inverseScale.divide_double(k), C.rotation);
+        const Vector2i size{static_cast<int>(std::ceil(V.x() * (1.0f + 2.0f * m) * k)),
+                            static_cast<int>(std::ceil(V.y() * (1.0f + 2.0f * m) * k))};
+        sk_sp<SkSurface> surf = canvas->makeSurface(SkImageInfo::MakeN32Premul(size.x(), size.y()));
+        if(!surf) { rc = ReaderCache{}; return false; }
+        DrawData rd = dd;
+        rd.cam.c = R;
+        rd.cam.set_viewing_area(size.cast<float>());
+        rd.refresh_draw_optimizing_values();
+        rd.takingScreenshot = true;   // components draw themselves directly (no caches of their own)
+        SkCanvas* c = surf->getCanvas();
+        c->clear(SK_ColorTRANSPARENT);
+        layerData->draw(c, rd);
+        rc.image = surf->makeImageSnapshot();
+        rc.cam = R;
+        rc.size = size;
+        rc.epoch = rm.content_epoch();
+        if(!rc.image) return false;
+    }
+    // Cached pixel q sits at screen C.to_space(R.from_space(q)), a similarity
+    // (scale, rotation, offset): take it from three mapped points.
+    const float L = static_cast<float>(std::max(rc.size.x(), rc.size.y()));
+    const SkPoint src[3] = {{0.0f, 0.0f}, {L, 0.0f}, {0.0f, L}};
+    SkPoint dst[3];
+    for(int i = 0; i < 3; ++i) {
+        const Vector2f q = C.to_space(rc.cam.from_space(Vector2f{src[i].x(), src[i].y()}));
+        dst[i] = {q.x(), q.y()};
+    }
+    const SkMatrix toScreen = SkMatrix::MakeAll(
+        (dst[1].x() - dst[0].x()) / L, (dst[2].x() - dst[0].x()) / L, dst[0].x(),
+        (dst[1].y() - dst[0].y()) / L, (dst[2].y() - dst[0].y()) / L, dst[0].y(),
+        0.0f, 0.0f, 1.0f);
+    canvas->save();
+    canvas->concat(toScreen);
+    canvas->drawImage(rc.image, 0.0f, 0.0f, SkSamplingOptions(SkFilterMode::kLinear));
+    canvas->restore();
+    return true;
+}
+
+bool DrawingProgramLayerListItem::needs_isolation() const {
+    if(!displayData || RenderStats::get().disableDrawCaches) return true;
+    if(displayData->alpha < 1.0f || displayData->blendMode != SerializedBlendMode::BLEND_SRC_OVER)
+        return true;
+    if(folderData) {
+        // A child with its own blend mode blends with its siblings inside this
+        // folder, not with whatever is drawn under the folder.
+        std::function<bool(const DrawingProgramLayerListItem&)> blended = [&](const DrawingProgramLayerListItem& f) {
+            for(auto& ch : *f.folderData->folderList) {
+                if(!ch.obj->displayData || ch.obj->displayData->blendMode != SerializedBlendMode::BLEND_SRC_OVER) return true;
+                if(ch.obj->folderData && blended(*ch.obj)) return true;
+            }
+            return false;
+        };
+        return blended(*this);
+    }
+    if(layerData && layerData->components) {
+        for(auto& ci : *layerData->components) {
+            switch(ci.obj->get_comp().get_type()) {
+                case CanvasComponentType::PARTICLE:   // additive sprites
+                case CanvasComponentType::SKELETAL:   // slot blend modes
+                case CanvasComponentType::ARMATURE:
+                    return true;
+                default: break;
+            }
+        }
+    }
+    return false;
 }
 
 void DrawingProgramLayerListItem::set_name(NetworkingObjects::DelayUpdateSerializedClassManager& delayedNetObjMan, const std::string& newName) const {
