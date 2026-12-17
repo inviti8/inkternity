@@ -238,9 +238,11 @@ WorldScalar scale_inv(const WorldScalar& inv, double f) {
 
 // Bytes one stored painted tile costs (64x64 px, 4 channels of 16 bits).
 constexpr uint64_t TILE_BYTES = uint64_t(HVYM::Brushes::LibMyPaintSkiaSurface::kTilePx) * HVYM::Brushes::LibMyPaintSkiaSurface::kTilePx * 4 * 2;
-// The bake is drawn and read back in square pieces this big, so no single
-// surface or bitmap gets large however big the result.
-constexpr int CHUNK_PX = 2048;
+// The bake is cut into square pieces this big, each its own painted
+// component: a painted component is drawn from one image of all its tiles,
+// which past ~16k px fails (GPU texture limits, gigabytes of RAM) and then
+// draws nothing. Pieces off screen aren't drawn at all.
+constexpr int CHUNK_PX = 4096;
 // Per-axis limit on one cluster's whole bake (it is stored sparsely, so this
 // is a safety net, not a memory budget; the confirmation is that).
 constexpr int MAX_BAKE_PX = 65536;
@@ -504,8 +506,9 @@ void flatten_layer(DrawingProgram& drawP, bool confirmed) {
         return;
     }
 
-    // Bake each cluster in CHUNK_PX squares straight into its painted surface
-    // (which keeps only tiles with something in them).
+    // Bake each cluster in CHUNK_PX squares, each into its own painted
+    // component (which keeps only tiles with something in them; empty squares
+    // are dropped).
     sk_sp<SkSurface> chunkSurface;
     SkBitmap chunk;
     std::vector<std::pair<CanvasComponentContainer::ObjInfoIterator, CanvasComponentContainer*>> toPlace;
@@ -514,14 +517,12 @@ void flatten_layer(DrawingProgram& drawP, bool confirmed) {
         for (auto& tp : toPlace) delete tp.second;
     };
     uint64_t bytesAfter = 0;
+    size_t piecesMade = 0;
     for (const auto& cb : bakes) {
-        auto* merged = new CanvasComponentContainer(world.netObjMan, CanvasComponentType::MYPAINTLAYER);
-        merged->coords = cb.coords;
-        auto& mergedLayer = static_cast<MyPaintLayerCanvasComponent&>(merged->get_comp());
         CanvasComponentContainer::ObjInfoIterator anchor = sources[cb.members.front()];
         for (size_t i : cb.members)
             if (sources[i]->pos > anchor->pos) anchor = sources[i];
-        toPlace.emplace_back(anchor, merged);   // owned by toPlace from here (fail deletes it)
+        uint64_t bytes = 0;
 
         for (int y0 = 0; y0 < cb.resolution.y(); y0 += CHUNK_PX) {
             for (int x0 = 0; x0 < cb.resolution.x(); x0 += CHUNK_PX) {
@@ -542,11 +543,18 @@ void flatten_layer(DrawingProgram& drawP, bool confirmed) {
                 SkBitmap part;
                 if (!chunk.extractSubset(&part, SkIRect::MakeWH(size.x(), size.y())) || !chunkSurface->readPixels(part, 0, 0))
                     return fail("readback (readPixels) failed.");
-                mergedLayer.surface().import_from_bitmap(part, x0, y0);
+                auto* piece = new CanvasComponentContainer(world.netObjMan, CanvasComponentType::MYPAINTLAYER);
+                piece->coords = CoordSpaceHelper(cb.coords.from_space(Vector2f{static_cast<float>(x0), static_cast<float>(y0)}),
+                                                 cb.coords.inverseScale, 0.0);
+                auto& layer = static_cast<MyPaintLayerCanvasComponent&>(piece->get_comp());
+                layer.surface().import_from_bitmap(part, 0, 0);
+                if (layer.surface().allocated_tile_count() == 0) { delete piece; continue; }   // nothing here
+                layer.mark_dirty();
+                bytes += layer.get_memory_size_bytes();
+                toPlace.emplace_back(anchor, piece);   // owned by toPlace from here (fail deletes it)
+                ++piecesMade;
             }
         }
-        mergedLayer.mark_dirty();
-        const uint64_t bytes = mergedLayer.get_memory_size_bytes();
         bytesAfter += bytes;
         Logger::get().log("INFO", "[flatten] area of " + std::to_string(cb.members.size()) + " piece(s): " +
             std::to_string(cb.resolution.x()) + "x" + std::to_string(cb.resolution.y()) + " px at 2^" + std::to_string(l2(cb.coords.inverseScale)) +
@@ -563,7 +571,7 @@ void flatten_layer(DrawingProgram& drawP, bool confirmed) {
     for (auto& it : maskSources) toErase.push_back(&(*it));   // PHASE7: masks consumed by the bake
     drawP.layerMan.erase_component_container(toErase);
 
-    std::string note = " Now " + mb(bytesAfter) + " (was " + mb(bytesBefore) + ").";
+    std::string note = " Now " + std::to_string(piecesMade) + " painted pieces, " + mb(bytesAfter) + " (was " + mb(bytesBefore) + ").";
     if (bakes.size() > 1)
         note += " The layer has artwork in " + std::to_string(bakes.size()) +
                 " places far apart; each was baked as its own image.";
