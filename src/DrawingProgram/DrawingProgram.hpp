@@ -27,7 +27,7 @@ class PhoneDrawingProgramScreen;
 class DrawingProgram;
 class DrawingProgramLayerListItem;
 namespace RasterFlatten {
-    void flatten_layer(DrawingProgram& drawP);
+    void flatten_layer(DrawingProgram& drawP, bool confirmed);
     bool merge_down_baked(DrawingProgram& drawP, DrawingProgramLayerListItem& upper, DrawingProgramLayerListItem& lower);
     void consolidate_vectors(DrawingProgram& drawP);
     void optimize_vectors(DrawingProgram& drawP);
@@ -102,6 +102,15 @@ class DrawingProgram {
             size_t moving = 0;                     // placed effects that would switch to the incoming copy
         };
         std::optional<FxImportPlan> pendingFxImport;
+        // A Flatten Layer that would hold a lot of memory waits here for the
+        // artist to confirm (RasterFlatten::flatten_layer, Toolbar dialog).
+        struct FlattenPlan {
+            std::string layerName;
+            uint64_t bytesNow = 0;        // the layer's pieces as they are
+            uint64_t bytesEstimate = 0;   // after flattening, roughly
+            size_t pieces = 0;
+        };
+        std::optional<FlattenPlan> pendingFlatten;
         // PHASE5.1 polish — trigger any PARTICLE_PLAY_ON_TOUCH effects under a
         // cam-space point (reader-mode tap). No-op without the legacy path.
         void trigger_touch_particles(Vector2f camPos);
@@ -282,7 +291,7 @@ class DrawingProgram {
         friend class ToolConfiguration;
         // PHASE4 §10: flatten needs selection (skip mid-manipulation
         // comps) + droppedDownloadingFiles (skip still-loading images).
-        friend void RasterFlatten::flatten_layer(DrawingProgram& drawP);
+        friend void RasterFlatten::flatten_layer(DrawingProgram& drawP, bool confirmed);
         // Blend-aware Merge Down: same access needs as flatten (bakes both
         // layers, checks droppedDownloadingFiles for still-loading images).
         friend bool RasterFlatten::merge_down_baked(DrawingProgram& drawP, DrawingProgramLayerListItem& upper, DrawingProgramLayerListItem& lower);

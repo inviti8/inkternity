@@ -304,6 +304,8 @@ void Toolbar::layout_run() {
 #endif
             else if(main.world->drawProg.pendingFxImport)
                 fx_import_confirm_gui();
+            else if(main.world->drawProg.pendingFlatten)
+                flatten_confirm_gui();
             else if(eventsPanelOpen)
                 center_obstructing_window_gui("Events panel GUI", CLAY_SIZING_FIXED(520), CLAY_SIZING_FIT(0, 640), [&] {
                     gui.clipping_element<ScrollArea>("events panel scroll", ScrollArea::Options{
@@ -2009,6 +2011,36 @@ void Toolbar::fx_import_confirm_gui() {
                 text_button(gui, "fx cancel", "Cancel", {
                     .onClick = [this] {
                         main.world->drawProg.pendingFxImport.reset();
+                        main.g.gui.set_to_layout();
+                    }
+                });
+            });
+        });
+    });
+}
+
+void Toolbar::flatten_confirm_gui() {
+    auto& gui = main.g.gui;
+    auto& plan = main.world->drawProg.pendingFlatten;
+    if(!plan) return;
+    auto mb = [](uint64_t b) { return std::to_string((b + (1u << 19)) >> 20) + " MB"; };
+    center_obstructing_window_gui("Flatten confirm GUI", CLAY_SIZING_FIXED(520), CLAY_SIZING_FIT(0), [&] {
+        gui.new_id("flatten confirm", [&] {
+            text_label_centered(gui, "Flatten " + plan->layerName + "?");
+            text_label(gui, std::to_string(plan->pieces) + " pieces, " + mb(plan->bytesNow) + " now");
+            text_label_color(gui, "As a painted image it would take about " + mb(plan->bytesEstimate) + ".", gui.io.theme->errorColor);
+            text_label_light(gui, "It is baked sharp enough for the closest waypoint that shows it. Undo brings the pieces back.");
+            left_to_right_line_layout(gui, [&] {
+                text_button(gui, "flatten go", "Flatten", {
+                    .onClick = [this] {
+                        main.world->drawProg.pendingFlatten.reset();
+                        RasterFlatten::flatten_layer(main.world->drawProg, true);
+                        main.g.gui.set_to_layout();
+                    }
+                });
+                text_button(gui, "flatten cancel", "Cancel", {
+                    .onClick = [this] {
+                        main.world->drawProg.pendingFlatten.reset();
                         main.g.gui.set_to_layout();
                     }
                 });

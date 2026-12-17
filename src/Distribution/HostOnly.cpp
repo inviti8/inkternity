@@ -1,3 +1,4 @@
+#include <functional>
 #include "../CanvasComponents/Particles/LegacyFxLibrary.hpp"
 #include "../CanvasComponents/Particles/FxLibraryStore.hpp"
 #include "../CanvasComponents/ParticleCanvasComponent.hpp"
@@ -23,6 +24,7 @@
 #include "../World.hpp"
 #include "../DrawingProgram/DrawingProgram.hpp"
 #include "../DrawingProgram/Layers/DrawingProgramLayerManager.hpp"
+#include "../DrawingProgram/RasterFlatten.hpp"
 #include "../CanvasComponents/CanvasComponentContainer.hpp"
 #include "../CanvasComponents/CanvasComponentType.hpp"
 #include "../CanvasComponents/WaypointCanvasComponent.hpp"
@@ -442,7 +444,8 @@ int run_host(const Args& args) {
 int run_recover(const std::filesystem::path& inPath,
                 const std::filesystem::path& outPath,
                 const std::filesystem::path& eventSound = {},
-                const std::filesystem::path& fxImport = {}) {
+                const std::filesystem::path& fxImport = {},
+                const std::string& flattenLayer = {}) {
     early_log("recover: in=" + inPath.string() + " out=" + outPath.string());
     if (!std::filesystem::exists(inPath)) {
         early_log("input canvas does not exist: " + inPath.string());
@@ -525,6 +528,42 @@ int run_recover(const std::filesystem::path& inPath,
         if (res) {
             const uint32_t id = world->events.add("sound test");
             world->events.find(id)->audioId = res.get_net_id();
+        }
+    }
+    // Test aid (flatten=<layer name>): Flatten Layer on that layer, as the
+    // layer menu does, then report what the layer holds afterwards.
+    if (!flattenLayer.empty()) {
+        auto l2 = [](const WorldScalar& v) { const double d = static_cast<double>(v); return d > 0.0 ? std::log2(d) : 0.0; };
+        std::function<bool(DrawingProgramLayerListItem&)> find = [&](DrawingProgramLayerListItem& item) -> bool {
+            if (!item.is_folder()) return false;
+            for (auto& ch : *item.get_folder().folderList) {
+                if (ch.obj->get_name() == flattenLayer && !ch.obj->is_folder()) {
+                    world->drawProg.layerMan.set_editing_layer(ch.obj);
+                    return true;
+                }
+                if (find(*ch.obj)) return true;
+            }
+            return false;
+        };
+        auto* root = world->drawProg.layerMan.get_layer_tree_root();
+        if (!root || !find(*root)) Logger::get().log("USERINFO", "flatten: no layer called " + flattenLayer);
+        else {
+            if (auto lk = world->drawProg.layerMan.get_editing_layer().lock())
+                for (auto& ci : *lk->get_layer().components) {
+                    auto& cont = *ci.obj;
+                    const auto wb = cont.get_world_bounds();
+                    std::string b = "none";
+                    if (wb) b = std::to_string(l2(wb->dim().x())) + " x " + std::to_string(l2(wb->dim().y()));
+                    Logger::get().log("USERINFO", "flatten: before, type " + std::to_string(static_cast<int>(cont.get_comp().get_type())) +
+                        " scale 2^" + std::to_string(l2(cont.coords.inverseScale)) + " bounds 2^" + b);
+                }
+            RasterFlatten::flatten_layer(world->drawProg, true);
+            if (auto lk = world->drawProg.layerMan.get_editing_layer().lock()) {
+                std::map<std::string, int> types;
+                for (auto& ci : *lk->get_layer().components)
+                    types[std::to_string(static_cast<int>(ci.obj->get_comp().get_type()))]++;
+                for (auto& [t, n] : types) Logger::get().log("USERINFO", "flatten: after, type " + t + " x " + std::to_string(n));
+            }
         }
     }
     // Test aid (fx-import=<eff>): import a particle library, as File > Import FX
@@ -1116,12 +1155,14 @@ std::optional<int> dispatch(int argc, char** argv) {
             return 1;
         }
         std::filesystem::path sound, fx;
+        std::string flat;
         for (int i = 4; i < argc; ++i) {
+            if (std::string(argv[i]).rfind("flatten=", 0) == 0) flat = std::string(argv[i]).substr(8);
             if (std::string(argv[i]).rfind("event-sound=", 0) == 0) sound = std::string(argv[i]).substr(12);
             if (std::string(argv[i]).rfind("fx-import=", 0) == 0) fx = std::string(argv[i]).substr(10);
         }
         return run_recover(std::filesystem::path(argv[2]),
-                           std::filesystem::path(argv[3]), sound, fx);
+                           std::filesystem::path(argv[3]), sound, fx, flat);
     }
 
     if (cmd == "--waypoint-report") {

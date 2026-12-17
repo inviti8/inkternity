@@ -54,7 +54,13 @@ extern float CONSOLIDATE_SIMPLIFY_STRENGTH;
 // fewer than two eligible components exist on the layer, or if the build has
 // no libmypaint (the merged result is a libmypaint surface so it stays
 // raster-erasable).
-void flatten_layer(DrawingProgram& drawP);
+// Each area of nearby artwork is baked at the finest scale its pieces were
+// made at, finer (up to 4x) where a waypoint or the current view looks closer;
+// baked in chunks into a sparse tiled surface. When the result would take more
+// than ~200 MB and not `confirmed`, it stops after estimating and leaves the
+// plan in drawP.pendingFlatten for the artist to confirm (Toolbar dialog),
+// which then calls again with confirmed = true.
+void flatten_layer(DrawingProgram& drawP, bool confirmed = false);
 
 // Blend-aware Merge Down (PHASE4 §11 refinement). The plain vector merge in
 // DrawingProgramLayerManagerGUI moves components and so can't honor a

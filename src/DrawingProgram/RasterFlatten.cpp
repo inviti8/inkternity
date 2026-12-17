@@ -12,6 +12,9 @@
 #include "../CanvasComponents/BrushStrokeCanvasComponent.hpp"
 #include "../CanvasComponents/VectorGroupCanvasComponent.hpp"
 #include "../ResourceManager.hpp"
+#include "../Waypoints/Waypoint.hpp"
+#include "../Waypoints/WaypointGraph.hpp"
+#include "../Brushes/LibMyPaintSkiaSurface.hpp"
 #include "Layers/DrawingProgramLayerManager.hpp"
 #include "Layers/DrawingProgramLayerListItem.hpp"
 #include "Layers/SerializedBlendMode.hpp"
@@ -24,6 +27,7 @@
 #include <include/core/SkImageInfo.h>
 #include <include/core/SkPaint.h>
 #include <include/core/SkSurface.h>
+#include <map>
 
 #include <algorithm>
 #include <cmath>
@@ -222,7 +226,37 @@ void optimize_vectors(DrawingProgram& drawP) {
 
 #ifdef HVYM_HAS_LIBMYPAINT
 
-void flatten_layer(DrawingProgram& drawP) {
+namespace {
+
+// Scale an inverse scale (world units per pixel) by f. FixedPoint's
+// multiply_double / divide_double invert any factor below 1, so only ever
+// hand them factors of at least 1.
+WorldScalar scale_inv(const WorldScalar& inv, double f) {
+    if (!(f > 0.0) || !std::isfinite(f) || f == 1.0) return inv;
+    return f > 1.0 ? inv.multiply_double(f) : inv.divide_double(1.0 / f);
+}
+
+// Bytes one stored painted tile costs (64x64 px, 4 channels of 16 bits).
+constexpr uint64_t TILE_BYTES = uint64_t(HVYM::Brushes::LibMyPaintSkiaSurface::kTilePx) * HVYM::Brushes::LibMyPaintSkiaSurface::kTilePx * 4 * 2;
+// The bake is drawn and read back in square pieces this big, so no single
+// surface or bitmap gets large however big the result.
+constexpr int CHUNK_PX = 2048;
+// Per-axis limit on one cluster's whole bake (it is stored sparsely, so this
+// is a safety net, not a memory budget; the confirmation is that).
+constexpr int MAX_BAKE_PX = 65536;
+// Ask before a flatten that would hold more than this.
+constexpr uint64_t CONFIRM_BYTES = uint64_t(200) << 20;
+
+struct ClusterBake {
+    std::vector<size_t> members;          // indices into sources, z-ascending
+    CoordSpaceHelper coords;              // pos = top-left of the bake, rotation 0
+    Vector2i resolution{1, 1};
+    bool capped = false;                  // MAX_BAKE_PX forced a coarser scale
+};
+
+}  // namespace
+
+void flatten_layer(DrawingProgram& drawP, bool confirmed) {
     auto& world = drawP.world;
     auto& main = world.main;
 
@@ -234,9 +268,8 @@ void flatten_layer(DrawingProgram& drawP) {
         return;
     }
     // PHASE4 Part A (§6): editing — flatten included — is locked to
-    // depth-0 layers. The view AABB below is built from the MAIN camera,
-    // but a parallaxed layer renders through its derived camera, so
-    // "what's in view" wouldn't match what the artist sees.
+    // depth-0 layers: a parallaxed layer renders through its derived camera,
+    // so the views used below wouldn't match what the artist sees.
     if (drawP.layerMan.editing_layer_is_parallaxed()) {
         Logger::get().log("USERINFO",
             "This layer has parallax depth — set its depth to 0 to flatten it.");
@@ -248,24 +281,16 @@ void flatten_layer(DrawingProgram& drawP) {
     const auto& cam = world.drawData.cam;
 
     // Collect every visual component on the layer (the whole layer, not just
-    // what's on screen — flattening a layer bakes ALL of its artwork into one
-    // image). Skip-list rather than allow-list:
-    //  - WAYPOINT: functional marker, not artwork — rasterizing the pin
-    //    would orphan it from wpGraph.
+    // what's on screen). Skip-list rather than allow-list:
+    //  - WAYPOINT: functional marker, not artwork.
     //  - IMAGE without its resource on hand (still downloading / display
-    //    missing): it currently draws as a gray placeholder; baking that
-    //    and erasing the component would silently lose the real image.
+    //    missing): baking the gray placeholder would lose the real image.
     //  - currently-selected components: mid-manipulation, and some types
     //    draw editing overlays (crop shade, handles) that must not bake.
-    // Track merged bounds + the finest (smallest inverseScale =
-    // highest-res) RASTER source; vector content has no native scale and
-    // is covered by the current-view WYSIWYG floor below.
     std::vector<CanvasComponentContainer::ObjInfoIterator> sources;
     std::vector<CanvasComponentContainer::ObjInfoIterator> maskSources;   // PHASE7: clip shapes
-    std::optional<SCollision::AABB<WorldScalar>> mergedAABB;
-    std::optional<WorldScalar> finestInverseScale;
-    bool hasVectorSource = false;
     size_t skippedPendingImages = 0;
+    uint64_t bytesBefore = 0;
     for (auto it = components->begin(); it != components->end(); ++it) {
         auto& container = *it->obj;
         const auto type = container.get_comp().get_type();
@@ -275,8 +300,6 @@ void flatten_layer(DrawingProgram& drawP) {
         if (drawP.selection.is_selected(&(*it))) continue;
         if (type == CanvasComponentType::IMAGE) {
             auto& img = static_cast<ImageCanvasComponent&>(container.get_comp());
-            // Mid-crop: draws the crop-shade overlay, and the edit tool
-            // holds a reference — leave it alone (same reason as selected).
             if (img.d.editing) continue;
             const bool stillDownloading = std::any_of(
                 drawP.droppedDownloadingFiles.begin(), drawP.droppedDownloadingFiles.end(),
@@ -296,20 +319,8 @@ void flatten_layer(DrawingProgram& drawP) {
             maskSources.push_back(it);
             continue;
         }
-
         sources.push_back(it);
-        if (!mergedAABB) mergedAABB = wb.value();
-        else mergedAABB->include_aabb_in_bounds(wb.value());
-        // Raster-backed sources pin the bake scale (their pixels are the
-        // detail that exists). For IMAGE, coords.inverseScale is the
-        // placement scale — a conservative proxy for its pixel density.
-        if (type == CanvasComponentType::MYPAINTLAYER || type == CanvasComponentType::IMAGE) {
-            const WorldScalar inv = container.coords.inverseScale;
-            if (!finestInverseScale || inv < finestInverseScale.value())
-                finestInverseScale = inv;
-        } else {
-            hasVectorSource = true;
-        }
+        bytesBefore += container.get_comp().get_memory_size_bytes();
     }
 
     // Normally need >= 2 components to merge; but baking even a single shape is
@@ -322,92 +333,226 @@ void flatten_layer(DrawingProgram& drawP) {
         return;
     }
 
-    // Bake scale: never coarser than the finest raster source AND never
-    // coarser than the current zoom (WYSIWYG floor — vectors are
-    // resolution-free, so "at least as sharp as what's on screen" is the
-    // intuitive guarantee; zoom in before flattening a vector-bearing layer
-    // to keep more detail). Coarsened only if the resulting bitmap would blow
-    // past the per-axis cap — likely for a layer whose artwork spans a large
-    // world area (the "Region large — reduced resolution" note below fires).
-    const int maxFlattenDim = std::max(MAXIMUM_FLATTEN_SIZE_PX, 256);
-    const WorldVec dim = mergedAABB->dim();
-    // Pure-raster flatten keeps the finest-source rule (baking finer than
-    // the sources' pixels gains nothing and costs tile memory); the
-    // current-zoom floor applies once vector content is in the mix.
-    WorldScalar targetInv = finestInverseScale.value_or(cam.c.inverseScale);
-    if (hasVectorSource && cam.c.inverseScale < targetInv)
-        targetInv = cam.c.inverseScale;
-    const WorldScalar minInvX = dim.x().divide_double(static_cast<double>(maxFlattenDim));
-    const WorldScalar minInvY = dim.y().divide_double(static_cast<double>(maxFlattenDim));
-    bool downsampled = false;
-    if (minInvX > targetInv) { targetInv = minInvX; downsampled = true; }
-    if (minInvY > targetInv) { targetInv = minInvY; downsampled = true; }
+    // Artwork far apart (a stray stroke at another scene's zoom, say) would
+    // stretch one bake over all of it. So group the sources into clusters of
+    // nearby artwork and bake each cluster on its own: two pieces join when
+    // the gap between them is no bigger than the larger of them. Ordinary
+    // layers come out as a single cluster.
+    std::vector<SCollision::AABB<WorldScalar>> srcBounds;
+    for (auto& it : sources) srcBounds.push_back(it->obj->get_world_bounds().value());
+    auto closeBy = [](const SCollision::AABB<WorldScalar>& p, const SCollision::AABB<WorldScalar>& q) {
+        const WorldVec dp = p.dim(), dq = q.dim();
+        WorldScalar t = dp.x();
+        if (dp.y() > t) t = dp.y();
+        if (dq.x() > t) t = dq.x();
+        if (dq.y() > t) t = dq.y();
+        return !(p.min.x() - q.max.x() > t) && !(q.min.x() - p.max.x() > t) &&
+               !(p.min.y() - q.max.y() > t) && !(q.min.y() - p.max.y() > t);
+    };
+    std::vector<int> clusterOf(sources.size());
+    for (size_t i = 0; i < sources.size(); ++i) clusterOf[i] = static_cast<int>(i);
+    std::vector<SCollision::AABB<WorldScalar>> clusterBounds = srcBounds;
+    for (bool merged = true; merged;) {
+        merged = false;
+        for (size_t i = 0; i < sources.size() && !merged; ++i) {
+            if (clusterOf[i] != static_cast<int>(i)) continue;   // i is not a cluster head
+            for (size_t j = i + 1; j < sources.size(); ++j) {
+                if (clusterOf[j] != static_cast<int>(j)) continue;
+                if (!closeBy(clusterBounds[i], clusterBounds[j])) continue;
+                clusterBounds[i].include_aabb_in_bounds(clusterBounds[j]);
+                for (auto& co : clusterOf) if (co == static_cast<int>(j)) co = static_cast<int>(i);
+                merged = true;
+                break;
+            }
+        }
+    }
+    std::vector<ClusterBake> bakes;
+    {
+        std::map<int, size_t> slot;
+        for (size_t i = 0; i < sources.size(); ++i) {
+            auto [itS, fresh] = slot.emplace(clusterOf[i], bakes.size());
+            if (fresh) bakes.emplace_back();
+            bakes[itS->second].members.push_back(i);
+        }
+    }
 
-    const CoordSpaceHelper targetCoords(mergedAABB->min, targetInv, 0.0);
-    // pos == AABB.min and rotation 0, so to_space(min) == 0 and
-    // to_space(max) == the pixel resolution.
-    const Vector2f resF = targetCoords.to_space(mergedAABB->max);
-    Vector2i resolution{
-        std::clamp(static_cast<int>(std::ceil(resF.x())), 1, maxFlattenDim),
-        std::clamp(static_cast<int>(std::ceil(resF.y())), 1, maxFlattenDim)};
+    // The views the artwork is looked at from: every waypoint (as it fills the
+    // current window in reader mode) and the current view. A view "shows" a
+    // cluster when they overlap.
+    struct View { SCollision::AABB<WorldScalar> box; WorldScalar inv; };
+    std::vector<View> views;
+    const Vector2f win = cam.viewingArea;
+    auto add_view = [&](const CoordSpaceHelper& cs, Vector2f size, double fit) {
+        if (!(size.x() > 0.0f && size.y() > 0.0f)) return;
+        SCollision::AABB<WorldScalar> box{cs.from_space(Vector2f{0.0f, 0.0f}), cs.from_space(Vector2f{0.0f, 0.0f})};
+        for (const Vector2f& q : {Vector2f{size.x(), 0.0f}, Vector2f{0.0f, size.y()}, size}) {
+            const WorldVec w = cs.from_space(q);
+            box.include_aabb_in_bounds(SCollision::AABB<WorldScalar>{w, w});
+        }
+        views.push_back({box, scale_inv(cs.inverseScale, 1.0 / fit)});
+    };
+    add_view(cam.c, win, 1.0);
+    if (auto& nodes = world.wpGraph.get_nodes()) {
+        for (auto& info : *nodes) {
+            const auto ws = info.obj->get_window_size();
+            if (ws.x() <= 0 || ws.y() <= 0) continue;
+            // Reader mode fits the waypoint's frame to the window.
+            const double fit = (win.x() > 0.0f && win.y() > 0.0f)
+                ? std::min(win.x() / static_cast<double>(ws.x()), win.y() / static_cast<double>(ws.y())) : 1.0;
+            add_view(info.obj->get_coords(), Vector2f{static_cast<float>(ws.x()), static_cast<float>(ws.y())}, fit);
+        }
+    }
 
-    sk_sp<SkSurface> surface = main.create_native_surface(resolution, false);
-    if (!surface) {
-        Logger::get().log("WORLDFATAL", "Flatten: could not create a render surface.");
+    // Bake scale per cluster: as sharp as the closest view that shows it (a
+    // waypoint, or the current view — zoom in before flattening to keep more
+    // detail), but no finer than its pieces have detail for: a painted piece's
+    // own pixels, or 4x the zoom a stroke was drawn at (so a view of another
+    // scene that overlaps a stray stroke can't blow it up). Nothing looks at
+    // it: the finest scale its pieces were made at.
+    const int maxDim = MAX_BAKE_PX;
+    bool anyCapped = false;
+    for (auto& cb : bakes) {
+        std::optional<SCollision::AABB<WorldScalar>> box;
+        std::optional<WorldScalar> native;
+        bool hasVector = false;
+        for (size_t i : cb.members) {
+            if (!box) box = srcBounds[i]; else box->include_aabb_in_bounds(srcBounds[i]);
+            auto& container = *sources[i]->obj;
+            const auto type = container.get_comp().get_type();
+            const WorldScalar inv = container.coords.inverseScale;
+            if (!native || inv < native.value()) native = inv;
+            if (type != CanvasComponentType::MYPAINTLAYER && type != CanvasComponentType::IMAGE) hasVector = true;
+        }
+        const WorldScalar finest = hasVector ? scale_inv(native.value(), 0.25) : native.value();
+        std::optional<WorldScalar> closest;
+        for (const auto& v : views)
+            if (SCollision::collide(v.box, box.value()) && (!closest || v.inv < closest.value()))
+                closest = v.inv;
+        WorldScalar targetInv = closest.value_or(native.value());
+        if (targetInv < finest) targetInv = finest;
+        const WorldVec dim = box->dim();
+        const WorldScalar minInvX = dim.x().divide_double(static_cast<double>(maxDim));
+        const WorldScalar minInvY = dim.y().divide_double(static_cast<double>(maxDim));
+        if (minInvX > targetInv) { targetInv = minInvX; cb.capped = true; }
+        if (minInvY > targetInv) { targetInv = minInvY; cb.capped = true; }
+        anyCapped = anyCapped || cb.capped;
+        cb.coords = CoordSpaceHelper(box->min, targetInv, 0.0);
+        const Vector2f resF = cb.coords.to_space(box->max);
+        cb.resolution = Vector2i{
+            std::clamp(static_cast<int>(std::ceil(resF.x())), 1, maxDim),
+            std::clamp(static_cast<int>(std::ceil(resF.y())), 1, maxDim)};
+    }
+
+    // Draw one cluster's region [x0,y0, x0+w,y0+h) (bake pixels) onto `canvas`.
+    DrawData baseDD = world.drawData;
+    auto draw_region = [&](SkCanvas* canvas, const ClusterBake& cb, const WorldScalar& inv, Vector2f originPx, Vector2i size) {
+        DrawData dd = baseDD;
+        dd.cam.c = CoordSpaceHelper(cb.coords.from_space(originPx), inv, 0.0);
+        dd.cam.set_viewing_area(size.cast<float>());
+        dd.refresh_draw_optimizing_values();
+        canvas->save();
+        if (!maskSources.empty())
+            drawP.drawCache.apply_layer_mask_clip(*editLayer, canvas, dd);
+        for (size_t i : cb.members) {
+            auto& container = *sources[i]->obj;
+            container.draw_with_predraw_data(canvas, dd, container.calculate_predraw_data(dd));
+        }
+        canvas->restore();
+    };
+    auto make_surface = [&](Vector2i size) {
+        sk_sp<SkSurface> surface = main.create_native_surface(size, false);
+        // No graphics context (the headless --recover-canvas test aid): draw on the CPU.
+        if (!surface) surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(size.x(), size.y()));
+        return surface;
+    };
+    auto l2 = [](const WorldScalar& v) { const double d = static_cast<double>(v); return d > 0.0 ? std::log2(d) : 0.0; };
+
+    // What it will cost: draw each cluster at 1/16 scale, where a 4x4 block is
+    // one stored tile, and count the blocks with anything in them.
+    uint64_t estimate = 0;
+    {
+        constexpr int DOWN = 16, BLOCK = HVYM::Brushes::LibMyPaintSkiaSurface::kTilePx / DOWN;
+        for (const auto& cb : bakes) {
+            const Vector2i small{std::max(1, (cb.resolution.x() + DOWN - 1) / DOWN), std::max(1, (cb.resolution.y() + DOWN - 1) / DOWN)};
+            sk_sp<SkSurface> surface = make_surface(small);
+            SkBitmap bmp;
+            if (!surface || !bmp.tryAllocPixels(SkImageInfo::Make(small.x(), small.y(), kRGBA_8888_SkColorType, kUnpremul_SkAlphaType))) {
+                estimate += uint64_t(cb.resolution.x()) * cb.resolution.y() * 8;   // can't tell: assume all of it
+                continue;
+            }
+            surface->getCanvas()->clear(SkColor4f{0.0f, 0.0f, 0.0f, 0.0f});
+            draw_region(surface->getCanvas(), cb, cb.coords.inverseScale.multiply_double(DOWN), Vector2f{0.0f, 0.0f}, small);
+            if (!surface->readPixels(bmp, 0, 0)) continue;
+            uint64_t tiles = 0;
+            for (int by = 0; by < small.y(); by += BLOCK)
+                for (int bx = 0; bx < small.x(); bx += BLOCK) {
+                    bool any = false;
+                    for (int y = by; y < std::min(by + BLOCK, small.y()) && !any; ++y)
+                        for (int x = bx; x < std::min(bx + BLOCK, small.x()); ++x)
+                            if (static_cast<const uint8_t*>(bmp.getAddr(x, y))[3] != 0) { any = true; break; }
+                    if (any) ++tiles;
+                }
+            estimate += tiles * TILE_BYTES;
+        }
+    }
+    auto mb = [](uint64_t b) { return std::to_string((b + (1u << 19)) >> 20) + " MB"; };
+    Logger::get().log("INFO", "[flatten] \"" + editLayer->get_name() + "\": " + std::to_string(sources.size()) + " pieces in " +
+        std::to_string(bakes.size()) + " area(s), now " + mb(bytesBefore) + ", estimated " + mb(estimate));
+
+    if (!confirmed && estimate > CONFIRM_BYTES) {
+        drawP.pendingFlatten = DrawingProgram::FlattenPlan{editLayer->get_name(), bytesBefore, estimate, sources.size()};
         return;
     }
-    SkCanvas* canvas = surface->getCanvas();
-    canvas->clear(SkColor4f{0.0f, 0.0f, 0.0f, 0.0f});
 
-    // Render each source at the bake scale. Reuse the live DrawData but
-    // retarget the camera onto our offscreen coords (same trick the BVH
-    // node-cache uses in refresh_draw_cache).
-    DrawData dd = world.drawData;
-    dd.cam.c = targetCoords;
-    dd.cam.set_viewing_area(resolution.cast<float>());
-    dd.refresh_draw_optimizing_values();
-    // `components` is z-ascending, and `sources` preserves that order, so
-    // drawing front-to-back reproduces the on-canvas stacking.
-    // PHASE7: clip to the layer's mask shapes so the bake collapses the masking
-    // into the raster (the same clip the live compositor applies).
-    canvas->save();
-    if (!maskSources.empty())
-        drawP.drawCache.apply_layer_mask_clip(*editLayer, canvas, dd);
-    for (auto& it : sources) {
-        auto& container = *it->obj;
-        container.draw_with_predraw_data(canvas, dd, container.calculate_predraw_data(dd));
-    }
-    canvas->restore();
-
-    // Read the composited pixels back as 8bpc UNPREMULTIPLIED RGBA — exactly
-    // what import_from_bitmap expects (readPixels unpremultiplies for us).
-    SkBitmap baked;
-    if (!baked.tryAllocPixels(SkImageInfo::Make(
-            resolution.x(), resolution.y(),
-            kRGBA_8888_SkColorType, kUnpremul_SkAlphaType))) {
-        Logger::get().log("WORLDFATAL", "Flatten: could not allocate readback bitmap.");
-        return;
-    }
-    if (!surface->readPixels(baked, 0, 0)) {
-        Logger::get().log("WORLDFATAL", "Flatten: readback (readPixels) failed.");
-        return;
-    }
-
-    // Bake into one merged raster component placed at the target coords.
-    auto* merged = new CanvasComponentContainer(world.netObjMan, CanvasComponentType::MYPAINTLAYER);
-    merged->coords = targetCoords;
-    auto& mergedLayer = static_cast<MyPaintLayerCanvasComponent&>(merged->get_comp());
-    mergedLayer.surface().import_from_bitmap(baked, 0, 0);
-    mergedLayer.mark_dirty();
-
-    // Anchor the merged component at the top of the flattened block (highest
-    // z among the sources) so it lands where the most-recent stroke was.
-    CanvasComponentContainer::ObjInfoIterator anchor = sources.front();
-    for (auto& it : sources)
-        if (it->pos > anchor->pos) anchor = it;
-
+    // Bake each cluster in CHUNK_PX squares straight into its painted surface
+    // (which keeps only tiles with something in them).
+    sk_sp<SkSurface> chunkSurface;
+    SkBitmap chunk;
     std::vector<std::pair<CanvasComponentContainer::ObjInfoIterator, CanvasComponentContainer*>> toPlace;
-    toPlace.emplace_back(anchor, merged);
+    auto fail = [&](const std::string& why) {
+        Logger::get().log("WORLDFATAL", "Flatten: " + why);
+        for (auto& tp : toPlace) delete tp.second;
+    };
+    uint64_t bytesAfter = 0;
+    for (const auto& cb : bakes) {
+        auto* merged = new CanvasComponentContainer(world.netObjMan, CanvasComponentType::MYPAINTLAYER);
+        merged->coords = cb.coords;
+        auto& mergedLayer = static_cast<MyPaintLayerCanvasComponent&>(merged->get_comp());
+        CanvasComponentContainer::ObjInfoIterator anchor = sources[cb.members.front()];
+        for (size_t i : cb.members)
+            if (sources[i]->pos > anchor->pos) anchor = sources[i];
+        toPlace.emplace_back(anchor, merged);   // owned by toPlace from here (fail deletes it)
+
+        for (int y0 = 0; y0 < cb.resolution.y(); y0 += CHUNK_PX) {
+            for (int x0 = 0; x0 < cb.resolution.x(); x0 += CHUNK_PX) {
+                const Vector2i size{std::min(CHUNK_PX, cb.resolution.x() - x0), std::min(CHUNK_PX, cb.resolution.y() - y0)};
+                if (!chunkSurface) {
+                    chunkSurface = make_surface(Vector2i{CHUNK_PX, CHUNK_PX});
+                    if (!chunkSurface) return fail("could not create a render surface.");
+                    // Read back as 8bpc UNPREMULTIPLIED RGBA — what import_from_bitmap expects.
+                    if (!chunk.tryAllocPixels(SkImageInfo::Make(CHUNK_PX, CHUNK_PX, kRGBA_8888_SkColorType, kUnpremul_SkAlphaType)))
+                        return fail("could not allocate the readback bitmap.");
+                }
+                SkCanvas* canvas = chunkSurface->getCanvas();
+                canvas->clear(SkColor4f{0.0f, 0.0f, 0.0f, 0.0f});
+                canvas->save();
+                canvas->clipRect(SkRect::MakeWH(static_cast<float>(size.x()), static_cast<float>(size.y())));
+                draw_region(canvas, cb, cb.coords.inverseScale, Vector2f{static_cast<float>(x0), static_cast<float>(y0)}, size);
+                canvas->restore();
+                SkBitmap part;
+                if (!chunk.extractSubset(&part, SkIRect::MakeWH(size.x(), size.y())) || !chunkSurface->readPixels(part, 0, 0))
+                    return fail("readback (readPixels) failed.");
+                mergedLayer.surface().import_from_bitmap(part, x0, y0);
+            }
+        }
+        mergedLayer.mark_dirty();
+        const uint64_t bytes = mergedLayer.get_memory_size_bytes();
+        bytesAfter += bytes;
+        Logger::get().log("INFO", "[flatten] area of " + std::to_string(cb.members.size()) + " piece(s): " +
+            std::to_string(cb.resolution.x()) + "x" + std::to_string(cb.resolution.y()) + " px at 2^" + std::to_string(l2(cb.coords.inverseScale)) +
+            " (view 2^" + std::to_string(l2(cam.c.inverseScale)) + "), " + mb(bytes) + (cb.capped ? ", capped" : ""));
+    }
+
     const auto placed = drawP.layerMan.add_many_components_to_specific_layer(*editLayer, toPlace);
     for (auto& pit : placed)
         pit->obj->commit_update(drawP);
@@ -418,14 +563,15 @@ void flatten_layer(DrawingProgram& drawP) {
     for (auto& it : maskSources) toErase.push_back(&(*it));   // PHASE7: masks consumed by the bake
     drawP.layerMan.erase_component_container(toErase);
 
-    std::string note;
-    if (downsampled)
-        note += " Region large — baked at reduced resolution.";
+    std::string note = " Now " + mb(bytesAfter) + " (was " + mb(bytesBefore) + ").";
+    if (bakes.size() > 1)
+        note += " The layer has artwork in " + std::to_string(bakes.size()) +
+                " places far apart; each was baked as its own image.";
+    if (anyCapped)
+        note += " Region very large — baked at reduced resolution.";
     if (skippedPendingImages)
-        note += " Skipped " + std::to_string(skippedPendingImages) +
-                " still-loading image(s).";
-    Logger::get().log("USERINFO",
-        "Flattened " + std::to_string(sources.size()) + " components." + note);
+        note += " Skipped " + std::to_string(skippedPendingImages) + " still-loading image(s).";
+    Logger::get().log("USERINFO", "Flattened " + std::to_string(sources.size()) + " components." + note);
 }
 
 namespace {
@@ -634,7 +780,7 @@ bool merge_down_baked(DrawingProgram& drawP,
 
 #else  // !HVYM_HAS_LIBMYPAINT
 
-void flatten_layer(DrawingProgram&) {
+void flatten_layer(DrawingProgram&, bool) {
     // The merged result is a libmypaint surface (raster-erasable), so
     // flatten as a whole is gated on the ink feature.
     Logger::get().log("USERINFO", "Flatten: custom ink isn't available in this build.");
