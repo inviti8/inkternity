@@ -24,5 +24,6 @@ enum class FlipbookPlayStyle : uint8_t {
 
 enum class FlipbookTriggerMode : uint8_t {
     AUTO     = 0,  // play when the group's region enters view (rising edge)
-    ON_TOUCH = 1   // wait for a reader-mode tap on the group, then play
+    ON_TOUCH = 1,  // wait for a reader-mode tap on the group, then play
+    EVENTS   = 2   // only its Play / Stop events move it (no view or tap trigger)
 };

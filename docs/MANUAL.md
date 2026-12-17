@@ -163,7 +163,7 @@
 - **What can react to an event**
     - **Skeletal rigs**: play a chosen animation, once or looping; after a single play either hold the last frame or return to idle. A rig can also play an animation directly when tapped
     - **Particle effects**: *Start the effect when* / *Stop the effect when* (select the effect on the canvas, or open its layer's properties when the layer holds one effect)
-    - **Flip-book groups**: *Play when* (from the first frame) and *Stop when* (resets to the first frame), in the folder's Flip-Book settings
+    - **Flip-book groups**: *Play when* (from the first frame) and *Stop when* (resets to the first frame), in the folder's Flip-Book settings. Choosing either sets the group's Trigger to *Events only*, so it no longer also plays on view or on tap (set the Trigger back by hand to mix them)
     - **Waypoints**: *Bring the reader here when* — the reader is taken to that waypoint as if a choice button had been pressed (history and Back work as usual; no edge is needed). Combined with a rig's tap event this makes a tap on a character a branch choice
 - **A sound on an event**: in Menu ▸ Events…, *Attach a sound (mp3)* to an event and it plays whenever the event fires. By default it plays once **over** whatever is already playing (so a tap sound does not cut the music). *Loop, as the background sound* makes it replace the background track until the next waypoint applies its own audio rule. *Stops the background sound* silences the current track. Event sounds count toward the 30 MB audio cap
 - Events only run in reader mode (the Test button is the exception). Event edits are saved with the file but are not sent live to collaborators
@@ -274,7 +274,7 @@ A flip-book group turns a **layer folder** into an animation: each child layer i
 
 1. **Group your frames in a folder**, one layer per frame. The **top** row in the layer panel is frame 1 (top → bottom by default; an **Invert direction** toggle plays bottom → top).
 2. **Select the folder and set Folder Mode → Flip-Book.** (Folder Mode is a single dropdown — *Normal / Parallax Scene / Flip-Book* — because a folder can be at most one; to combine effects, nest the groups.) Set the **fps**.
-3. Choose a **Play style** — *Play Once*, *Loop*, or *Ping-Pong* — and a **Trigger** — *Auto* (plays when the group scrolls into view) or *On Touch* (plays when tapped in reader mode). These mirror the particle-effect play modes.
+3. Choose a **Play style** — *Play Once*, *Loop*, or *Ping-Pong* — and a **Trigger** — *Auto* (plays when the group scrolls into view), *On Touch* (plays when tapped in reader mode) or *Events only* (plays and stops only when its events fire; choosing a Play or Stop event in its properties switches to this). These mirror the particle-effect play modes.
 
 - **Playback only runs in reader/viewer mode** — a flip-book never animates while you're drawing. To check timing without leaving drawing mode, hit **Preview Animation** (a stop/start toggle on the group).
 - **Onion skin** (on by default, per-group toggle): while you edit a flip-book, the frame directly below and above the one you're on are ghosted at half opacity so you can register against them. Only the group you're editing ghosts.

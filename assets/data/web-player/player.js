@@ -875,7 +875,7 @@ function drawItem(it) {
 
 function tickFlipbooks(dt) {
   for (const fb of flipbooks) {
-    if (fb.cfg.trigger === 1) {                  // ON_TOUCH: started by tapAt, then runs per style
+    if (fb.cfg.trigger === 1 || fb.cfg.trigger === 2) {  // ON_TOUCH (tapAt) / EVENTS only: once started, runs per style
       if (fb.playing) stepFlipbook(fb, dt);
       continue;
     }

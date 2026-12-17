@@ -49,8 +49,18 @@ static const std::vector<std::string>& flipbook_play_style_names() {
     return v;
 }
 static const std::vector<std::string>& flipbook_trigger_names() {
-    static const std::vector<std::string> v = {"Auto (on view)", "On Touch"};
+    static const std::vector<std::string> v = {"Auto (on view)", "On Touch", "Events only"};
     return v;
+}
+
+// Choosing a Play or Stop event hands the flip-book to its events: the view and
+// tap triggers would otherwise restart it behind the events' back.
+void DrawingProgramLayerManagerGUI::use_events_trigger(uint32_t eventId) {
+    if(eventId == 0) return;
+    auto lk = editingLayer.lock();
+    if(!lk || lk->get_flipbook_trigger_mode() == FlipbookTriggerMode::EVENTS) return;
+    lk->set_flipbook_trigger_mode(layerMan, FlipbookTriggerMode::EVENTS);
+    flipbookTriggerToEdit = static_cast<size_t>(FlipbookTriggerMode::EVENTS);
 }
 
 DrawingProgramLayerManagerGUI::DrawingProgramLayerManagerGUI(DrawingProgramLayerManager& drawLayerMan):
@@ -739,18 +749,21 @@ void DrawingProgramLayerManagerGUI::setup_list_gui() {
                         });
                     });
                     // EVENTS.md — events that play the flip-book from its first
-                    // frame, and that stop and reset it (whatever the trigger above).
+                    // frame, and that stop and reset it. Choosing one switches the
+                    // trigger to "Events only" (the other triggers would compete).
                     EventsGUI::section(gui, "flipbook events", "flipbook", "Events",
                         (editingLayerLock->get_flipbook_play_event() ? 1u : 0u) + (editingLayerLock->get_flipbook_stop_event() ? 1u : 0u), [&] {
                     EventsGUI::event_picker(gui, world, "flipbook play event", "Play when", &flipbookPlayEventUi,
                         editingLayerLock->get_flipbook_play_event(), [this](uint32_t id) {
                             auto lk = editingLayer.lock();
                             if(lk) lk->set_flipbook_events(layerMan, id, lk->get_flipbook_stop_event());
+                            use_events_trigger(id);
                         });
                     EventsGUI::event_picker(gui, world, "flipbook stop event", "Stop when", &flipbookStopEventUi,
                         editingLayerLock->get_flipbook_stop_event(), [this](uint32_t id) {
                             auto lk = editingLayer.lock();
                             if(lk) lk->set_flipbook_events(layerMan, lk->get_flipbook_play_event(), id);
+                            use_events_trigger(id);
                         });
                     });
                     // Scale-aware "on view" (AUTO only): hold playback until the

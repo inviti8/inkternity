@@ -78,6 +78,7 @@ class DrawingProgramLayerManagerGUI {
         float flipbookFpsToEdit = 12.0f;
         size_t flipbookStyleToEdit = 0;    // FlipbookPlayStyle
         size_t flipbookTriggerToEdit = 0;  // FlipbookTriggerMode
+        void use_events_trigger(uint32_t eventId);
         // Scale-aware "on view": min on-screen size (px) before an AUTO
         // flip-book / anim-fx group fires. 0 = always (any overlap).
         float autoTriggerMinScreenPxToEdit = 0.0f;

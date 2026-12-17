@@ -798,7 +798,8 @@ void DrawingProgramLayerListItem::update_flipbook_playback(float deltaTime, bool
             }
         }
         else {
-            // ON_TOUCH: playing is set by trigger_touch_flipbook; runs per style.
+            // ON_TOUCH: playing is set by trigger_touch_flipbook; EVENTS: by
+            // deliver_event. Either way it runs per style once started.
             folderData->flipbook_advance(get_flipbook_play_style(), invert, get_flipbook_fps(), deltaTime);
             if(mp) mp->advance(deltaTime);
         }
