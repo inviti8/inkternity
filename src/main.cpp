@@ -64,6 +64,10 @@ extern "C" {
 
 #include "MainProgram.hpp"
 #include "Diagnostics/RenderStats.hpp"
+#include "World.hpp"
+#include <fstream>
+#include <sstream>
+#include <set>
 
 #include <include/codec/SkPngDecoder.h>
 
@@ -398,6 +402,88 @@ void init_logs(MainStruct& mS) {
     Logger::get().log("INFO", "Config Path: " + mS.configPath.string());
 }
 
+// --reader-bench <canvas> <out.csv>: open the canvas, enter reader mode, step
+// through the waypoints by following each stop's first not-yet-visited choice,
+// and write one CSV row per frame (timings + draw counters), then quit. A real
+// window on the real GPU, so the numbers are what a reader sees.
+namespace {
+struct ReaderBench {
+    bool on = false;
+    std::filesystem::path out, canvas;
+    std::vector<std::string> hide;  // layer / folder names to hide before the run (to attribute cost)
+    std::ofstream f;
+    int stage = 0;                  // 0 waiting for the canvas, 1 running
+    int framesWithWorld = 0;
+    int leg = 0;
+    std::unordered_set<NetworkingObjects::NetObjID> visited;
+    std::chrono::steady_clock::time_point begin, last, restSince;
+    bool atRest = false;
+};
+ReaderBench g_bench;
+
+void reader_bench_tick(MainStruct& mS) {
+    using clock = std::chrono::steady_clock;
+    ReaderBench& b = g_bench;
+    if(!b.on) return;
+    const auto now = clock::now();
+    if(b.stage == 0) {
+        if(b.begin == clock::time_point{}) {
+            b.begin = now;
+            // Open it the way the lobby does, so the canvas screen is shown.
+            mS.m->input_open_infinipaint_file_callback({ .isClient = false, .filePathSource = b.canvas });
+        }
+        if(now - b.begin > std::chrono::seconds(180)) { Logger::get().log("INFO", "[reader-bench] the canvas never opened"); mS.m->setToQuit = true; return; }
+        auto w = mS.m->world;
+        if(!w || w->filePath.empty()) return;
+        if(++b.framesWithWorld < 180) return;       // let the first view's textures settle
+        for(auto* item : w->drawProg.layerMan.get_flattened_layer_list())
+            if(item && std::find(b.hide.begin(), b.hide.end(), item->get_name()) != b.hide.end()) {
+                item->set_visible(w->drawProg.layerMan, false);
+                Logger::get().log("INFO", "[reader-bench] hid " + item->get_name());
+            }
+        w->readerMode.set_active(true);
+        b.f.open(b.out, std::ios::trunc);
+        b.f << "t_s,leg,wp,state,frame_ms,main_draw_ms,flush_ms,swap_ms,prog_draw_ms,update_ms,direct_draws,node_blits,save_layers,tree_walks,layers_in_view,node_rebuilds\n";
+        b.stage = 1;
+        b.begin = b.last = now;
+        return;
+    }
+    auto w = mS.m->world;
+    if(!w) { mS.m->setToQuit = true; return; }
+    ReaderMode& rm = w->readerMode;
+    const double ms = std::chrono::duration<double, std::milli>(now - b.last).count();
+    b.last = now;
+    int wp = -1;
+    if(auto& nodes = w->wpGraph.get_nodes()) {
+        int i = 0;
+        for(auto& info : *nodes) { if(info.obj.get_net_id() == rm.get_current()) { wp = i; break; } ++i; }
+    }
+    const float alpha = rm.choice_buttons_alpha();
+    const bool rest = alpha > 0.0f;
+    const auto& L = RenderStats::get().live;
+    b.f << std::chrono::duration<double>(now - b.begin).count() << ',' << b.leg << ',' << wp << ',' << (rest ? "rest" : "move") << ','
+        << ms << ',' << L.mainDrawMs << ',' << L.flushMs << ',' << L.swapMs << ',' << L.drawMs << ',' << L.updateMs << ','
+        << L.directComponentDraws << ',' << L.cachedNodeBlits << ',' << L.saveLayersIssued << ',' << L.treeWalks << ','
+        << L.visibleLayersInView << ',' << L.nodeRebuilds << '\n';
+
+    if(now - b.begin > std::chrono::seconds(600)) { b.f.close(); mS.m->setToQuit = true; return; }
+    if(!rest || rm.current_is_transition()) { b.atRest = false; return; }
+    if(!b.atRest) { b.atRest = true; b.restSince = now; }
+    if(now - b.restSince < std::chrono::milliseconds(1500)) return;   // sit for a moment, like a reader
+    b.visited.insert(rm.get_current());
+    for(auto& [target, label] : rm.outgoing_choices()) {
+        if(b.visited.contains(target)) continue;
+        ++b.leg;
+        b.atRest = false;
+        rm.navigate_to(target);
+        return;
+    }
+    Logger::get().log("INFO", "[reader-bench] done, " + std::to_string(b.leg) + " moves, written to " + b.out.string());
+    b.f.close();
+    mS.m->setToQuit = true;
+}
+}
+
 SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
 #ifdef __ANDROID__
     std::scoped_lock a{AndroidJNICalls::globalCallMutex};
@@ -728,7 +814,18 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
     }
 
     std::vector<std::filesystem::path> listOfFilesToOpenFromCommand;
-    for(int i = 1; i < argc; i++)
+    if(argc >= 4 && std::string_view(argv[1]) == "--reader-bench") {
+        g_bench.on = true;
+        g_bench.out = std::filesystem::absolute(std::filesystem::path(std::u8string_view(reinterpret_cast<char8_t*>(argv[3]))));
+        g_bench.canvas = std::filesystem::canonical(std::filesystem::path(std::u8string_view(reinterpret_cast<char8_t*>(argv[2]))));
+        for(int i = 4; i < argc; ++i) {
+            const std::string a(argv[i]);
+            if(a.rfind("hide=", 0) != 0) continue;
+            std::stringstream ss(a.substr(5));
+            for(std::string n; std::getline(ss, n, ',');) if(!n.empty()) g_bench.hide.push_back(n);
+        }
+    }
+    else for(int i = 1; i < argc; i++)
         listOfFilesToOpenFromCommand.emplace_back(std::filesystem::canonical(std::filesystem::path(std::u8string_view(reinterpret_cast<char8_t*>(argv[i])))));
     switch_cwd();
 
@@ -1042,6 +1139,7 @@ SDL_AppResult SDL_AppIterate(void *appstate) {
         }
 
         regular_draw(mS);
+        reader_bench_tick(mS);
 
         mS.m->input.frame_reset(mS.m->window.size);
 #ifdef NDEBUG
