@@ -51,8 +51,21 @@ class MyPaintLayerCanvasComponent : public CanvasComponent {
         // first draw; otherwise the first draw does it, a visible freeze when a
         // big painted piece comes into view mid-transition. Only safe while the
         // tiles are just being read (reader mode, not connected to others).
-        void warm_draw_image() const;
+        //
+        // The draw image is kept only as detailed as the piece is shown: level
+        // L is 1/2^L of full size (0..MAX_DRAW_LEVEL). A piece shown at a third
+        // of its size needs level 1, not the full-size image (and its memory).
+        static constexpr int MAX_DRAW_LEVEL = 5;
+        static constexpr int NO_DRAW_IMAGE = 99;
+        // The coarsest level that still gives at least one image pixel per
+        // screen pixel, for a piece drawn at `screenPxPerPx` screen pixels per
+        // full-size pixel.
+        static int level_for_scale(double screenPxPerPx);
+        // Build at `level`, or (-1) at the level planned for it by plan_draw_level.
+        void warm_draw_image(int level = -1) const;
+        void plan_draw_level(int level) const { warm_->planned = level; }
         bool draw_image_ready() const { return warm_->ready; }
+        int draw_image_level() const { return warm_->level; }   // NO_DRAW_IMAGE if none
         // While the warm-up runs, a piece that is small on screen and not ready
         // is skipped for a frame or two and handed to the worker to do next,
         // instead of being assembled on the main thread (a freeze).
@@ -132,12 +145,17 @@ class MyPaintLayerCanvasComponent : public CanvasComponent {
         mutable sk_sp<SkImage> cachedDrawImage_;
         mutable int cachedDrawX_ = 0;
         mutable int cachedDrawY_ = 0;
-        sk_sp<SkImage> build_draw_image(int& x, int& y) const;
+        mutable int cachedDrawW_ = 0;     // full-size extent the image covers
+        mutable int cachedDrawH_ = 0;
+        mutable int cachedLevel_ = 0;
+        struct DrawImage { sk_sp<SkImage> image; int x = 0, y = 0, w = 0, h = 0, level = 0; };
+        DrawImage build_draw_image(int level) const;
         // Hand-over from warm_draw_image (worker) to draw (main thread).
         struct WarmSlot {
             std::mutex m;
-            sk_sp<SkImage> image;
-            int x = 0, y = 0;
+            DrawImage image;
+            std::atomic<int> level{NO_DRAW_IMAGE};   // of the image held here or in cachedDrawImage_
+            std::atomic<int> planned{3};             // level reader mode wants (warm_draw_image(-1))
             std::atomic<uint64_t> version{0};   // bumped when the tiles change
             std::atomic<bool> ready{false};     // a current draw image exists or waits here
         };

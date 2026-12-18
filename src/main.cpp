@@ -64,6 +64,10 @@ extern "C" {
 
 #include "MainProgram.hpp"
 #include "Diagnostics/RenderStats.hpp"
+#include "DrawingProgram/RasterFlatten.hpp"
+#include "DrawingProgram/Layers/DrawingProgramLayerListItem.hpp"
+#include "DrawingProgram/Layers/DrawingProgramLayerFolder.hpp"
+#include <functional>
 #include <include/core/SkBitmap.h>
 #include <include/core/SkStream.h>
 #include <include/encode/SkPngEncoder.h>
@@ -417,6 +421,8 @@ struct ReaderBench {
     std::filesystem::path shotsDir; // shots=<dir>: a PNG of the window at each stop
     std::string captureNext;        // file name for the next presented frame
     std::unordered_set<int> shotTaken;
+    std::string flatten;            // flatten=<layer>: at waypoint 8's view, flatten it in edit mode, draw 10 s, quit
+    int editFrames = 0;
     std::ofstream f;
     int stage = 0;                  // 0 waiting for the canvas, 1 running
     int framesWithWorld = 0;
@@ -447,6 +453,32 @@ void reader_bench_tick(MainStruct& mS) {
                 item->set_visible(w->drawProg.layerMan, false);
                 Logger::get().log("INFO", "[reader-bench] hid " + item->get_name());
             }
+        if(!b.flatten.empty()) {
+            // Edit-mode flatten, as the artist does it: look at frame 4 (waypoint 8), flatten, keep drawing.
+            if(auto& nodes = w->wpGraph.get_nodes()) {
+                int i = 0;
+                for(auto& info : *nodes) if(i++ == 8) { w->drawData.cam.c = info.obj->get_coords(); break; }
+            }
+            for(auto* item : w->drawProg.layerMan.get_flattened_layer_list())
+                if(item && !item->is_folder() && item->get_name() == b.flatten) {
+                    for(auto* rootItem = w->drawProg.layerMan.get_layer_tree_root(); rootItem; rootItem = nullptr) {
+                        std::function<bool(DrawingProgramLayerListItem&)> find = [&](DrawingProgramLayerListItem& f) -> bool {
+                            if(!f.is_folder()) return false;
+                            for(auto& ch : *f.get_folder().folderList)
+                                if(ch.obj.get() == item) { w->drawProg.layerMan.set_editing_layer(ch.obj); return true; }
+                                else if(find(*ch.obj)) return true;
+                            return false;
+                        };
+                        find(*rootItem);
+                    }
+                    break;
+                }
+            Logger::get().log("INFO", "[reader-bench] flattening " + b.flatten);
+            RasterFlatten::flatten_layer(w->drawProg, true);
+            b.stage = 2;
+            b.begin = b.last = now;
+            return;
+        }
         w->readerMode.set_active(true);
         b.f.open(b.out, std::ios::trunc);
         b.f << "t_s,leg,wp,state,frame_ms,main_draw_ms,flush_ms,swap_ms,prog_draw_ms,update_ms,direct_draws,node_blits,save_layers,tree_walks,layers_in_view,node_rebuilds\n";
@@ -456,6 +488,10 @@ void reader_bench_tick(MainStruct& mS) {
     }
     auto w = mS.m->world;
     if(!w) { mS.m->setToQuit = true; return; }
+    if(b.stage == 2) {
+        if(now - b.begin > std::chrono::seconds(10)) { Logger::get().log("INFO", "[reader-bench] edit-mode run done"); mS.m->setToQuit = true; }
+        return;
+    }
     ReaderMode& rm = w->readerMode;
     const double ms = std::chrono::duration<double, std::milli>(now - b.last).count();
     b.last = now;
@@ -832,6 +868,7 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
             const std::string a(argv[i]);
             if(a == "nocache") { RenderStats::get().disableDrawCaches = true; continue; }
             if(a.rfind("shots=", 0) == 0) { g_bench.shotsDir = std::filesystem::path(a.substr(6)); std::filesystem::create_directories(g_bench.shotsDir); continue; }
+            if(a.rfind("flatten=", 0) == 0) { g_bench.flatten = a.substr(8); continue; }
             if(a.rfind("hide=", 0) != 0) continue;
             std::stringstream ss(a.substr(5));
             for(std::string n; std::getline(ss, n, ',');) if(!n.empty()) g_bench.hide.push_back(n);

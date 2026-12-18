@@ -54,46 +54,71 @@ void MyPaintLayerCanvasComponent::drop_draw_image() {
     cachedDrawImage_.reset();
     std::scoped_lock l{warm_->m};
     ++warm_->version;
-    warm_->image.reset();
+    warm_->image = DrawImage{};
+    warm_->level = NO_DRAW_IMAGE;
     warm_->ready = false;
 }
 
-sk_sp<SkImage> MyPaintLayerCanvasComponent::build_draw_image(int& x, int& y) const {
+int MyPaintLayerCanvasComponent::level_for_scale(double screenPxPerPx) {
+    if (!(screenPxPerPx > 0.0) || !std::isfinite(screenPxPerPx) || screenPxPerPx >= 0.5) return 0;
+    return std::clamp(static_cast<int>(std::floor(std::log2(1.0 / screenPxPerPx))), 0, MAX_DRAW_LEVEL);
+}
+
+MyPaintLayerCanvasComponent::DrawImage MyPaintLayerCanvasComponent::build_draw_image(int level) const {
+    DrawImage out;
     const auto bounds = surface_->allocated_tile_bounds_px();
-    if (bounds.empty()) return nullptr;
+    if (bounds.empty()) return out;
     SkBitmap bmp;
     if (!bmp.tryAllocPixels(SkImageInfo::Make(
             bounds.w, bounds.h, kRGBA_8888_SkColorType, kUnpremul_SkAlphaType)))
-        return nullptr;
+        return out;
     bmp.eraseARGB(0, 0, 0, 0);
     surface_->composite_to_bitmap(bmp, bounds.x, bounds.y);
-    // setImmutable() before asImage() lets Skia share pixel memory
-    // with the resulting SkImage instead of making a defensive
-    // copy. The bitmap goes out of scope after this block; the
-    // SkImage owns the pixel data via the ref-counted backing.
+    // setImmutable() before asImage() lets Skia share pixel memory with the
+    // resulting SkImage instead of making a defensive copy.
     bmp.setImmutable();
-    x = bounds.x;
-    y = bounds.y;
+    sk_sp<SkImage> img = bmp.asImage();
+    if (!img) return out;
+    level = std::clamp(level, 0, MAX_DRAW_LEVEL);
+    // Shown smaller than full size: keep a reduced copy, and let the full-size
+    // composite go (it is most of the memory).
+    while (level > 0 && (bounds.w >> level) < 16 && (bounds.h >> level) < 16) --level;
+    // Halve `level` times: a bilinear draw at exactly half size averages each
+    // 2x2 block, so this is a box filter, and each step costs a quarter of the last.
+    int done = 0;
+    for (int w = bounds.w, h = bounds.h; done < level; ++done) {
+        const int sw = std::max(1, (w + 1) / 2), sh = std::max(1, (h + 1) / 2);
+        SkBitmap half;
+        if (!half.tryAllocPixels(SkImageInfo::MakeN32Premul(sw, sh))) break;
+        half.eraseColor(SK_ColorTRANSPARENT);
+        SkCanvas c(half);
+        c.drawImageRect(img, SkRect::MakeWH(w * 0.5f, h * 0.5f), SkSamplingOptions(SkFilterMode::kLinear), nullptr);
+        half.setImmutable();
+        sk_sp<SkImage> hi = half.asImage();
+        if (!hi) break;
+        img = std::move(hi);
+        w = sw; h = sh;
+    }
+    level = done;
     // Build the mip chain here too (draw() samples with mipmaps): otherwise the
     // first draw builds it on the main thread, a long freeze for a big image.
-    sk_sp<SkImage> img = bmp.asImage();
-    if (img) {
-        if (sk_sp<SkImage> mipped = img->withDefaultMipmaps()) img = std::move(mipped);
-    }
-    return img;
+    if (sk_sp<SkImage> mipped = img->withDefaultMipmaps()) img = std::move(mipped);
+    out.image = std::move(img);
+    out.x = bounds.x; out.y = bounds.y; out.w = bounds.w; out.h = bounds.h;
+    out.level = level;
+    return out;
 }
 
-void MyPaintLayerCanvasComponent::warm_draw_image() const {
-    if (warm_->ready || surface_->allocated_tile_count() == 0) return;
+void MyPaintLayerCanvasComponent::warm_draw_image(int level) const {
+    if (level < 0) level = warm_->planned;
+    if (warm_->level <= level || surface_->allocated_tile_count() == 0) return;
     const uint64_t v = warm_->version;
-    int x = 0, y = 0;
-    sk_sp<SkImage> img = build_draw_image(x, y);
-    if (!img) return;
+    DrawImage di = build_draw_image(level);
+    if (!di.image) return;
     std::scoped_lock l{warm_->m};
-    if (warm_->version != v || warm_->ready) return;   // the tiles changed meanwhile, or draw() got there first
-    warm_->image = std::move(img);
-    warm_->x = x;
-    warm_->y = y;
+    if (warm_->version != v || warm_->level <= di.level) return;   // the tiles changed meanwhile, or draw() got there first
+    warm_->level = di.level;
+    warm_->image = std::move(di);
     warm_->ready = true;
 }
 
@@ -196,20 +221,33 @@ void MyPaintLayerCanvasComponent::draw(SkCanvas* canvas, const DrawData&, const 
     // for every subsequent draw until mark_dirty() invalidates. Skia's
     // own GPU texture cache then handles the upload-once, blit-many
     // pattern across frames.
+    const SkMatrix& m = canvas->getTotalMatrix();
+    const double screenPxPerPx = std::sqrt(std::abs(static_cast<double>(m.getScaleX()) * m.getScaleY() -
+                                                    static_cast<double>(m.getSkewX()) * m.getSkewY()));
+    // Up to 25% coarser than the screen is accepted (not noticeably softer),
+    // so a camera settling a little closer doesn't rebuild every piece.
+    const int need = level_for_scale(screenPxPerPx * 0.75);
+    // Shown closer than the image has detail for: build a finer one. (A finer
+    // image than needed is kept: rebuilding coarser on every zoom out and
+    // finer on every zoom in would stall transitions.)
+    if (cachedDrawImage_ && cachedLevel_ > need) cachedDrawImage_.reset();
+    auto adopt = [&](DrawImage&& di) {
+        cachedDrawImage_ = std::move(di.image);
+        cachedDrawX_ = di.x; cachedDrawY_ = di.y; cachedDrawW_ = di.w; cachedDrawH_ = di.h;
+        cachedLevel_ = di.level;
+        warm_->level = di.level;
+        warm_->ready = true;
+    };
     if (!cachedDrawImage_) {
         {
             // Assembled ahead of time by the reader-mode warm-up?
             std::scoped_lock l{warm_->m};
-            if (warm_->image) {
-                cachedDrawImage_ = std::move(warm_->image);
-                cachedDrawX_ = warm_->x;
-                cachedDrawY_ = warm_->y;
-            }
+            if (warm_->image.image && warm_->image.level <= need) adopt(std::move(warm_->image));
+            warm_->image = DrawImage{};
         }
         if (!cachedDrawImage_ && warmupRunning) {
             const auto b = surface_->allocated_tile_bounds_px();
-            const SkMatrix& m = canvas->getTotalMatrix();
-            const float onScreen = std::max(b.w, b.h) * std::sqrt(std::abs(m.getScaleX() * m.getScaleY() - m.getSkewX() * m.getSkewY()));
+            const float onScreen = std::max(b.w, b.h) * static_cast<float>(screenPxPerPx);
             if (onScreen < 48.0f) {
                 std::scoped_lock l{g_warmRequestsMutex};
                 if (std::find(g_warmRequests.begin(), g_warmRequests.end(), this) == g_warmRequests.end())
@@ -218,9 +256,9 @@ void MyPaintLayerCanvasComponent::draw(SkCanvas* canvas, const DrawData&, const 
             }
         }
         if (!cachedDrawImage_) {
-            cachedDrawImage_ = build_draw_image(cachedDrawX_, cachedDrawY_);
-            if (!cachedDrawImage_) return;
-            warm_->ready = true;
+            DrawImage di = build_draw_image(need);
+            if (!di.image) return;
+            adopt(std::move(di));
         }
     }
 
@@ -231,11 +269,13 @@ void MyPaintLayerCanvasComponent::draw(SkCanvas* canvas, const DrawData&, const 
     // "zoom out gets choppy" symptom. Mipmaps make a minified draw sample a
     // small LOD instead (cost ~ screen pixels, not image size). Ganesh
     // generates + caches the mip chain on first use.
-    canvas->drawImage(cachedDrawImage_,
-                      static_cast<SkScalar>(cachedDrawX_),
-                      static_cast<SkScalar>(cachedDrawY_),
-                      SkSamplingOptions(SkFilterMode::kLinear, SkMipmapMode::kLinear),
-                      &paint);
+    const float k = 1.0f / static_cast<float>(1 << cachedLevel_);
+    canvas->drawImageRect(cachedDrawImage_,
+                          SkRect::MakeWH(cachedDrawW_ * k, cachedDrawH_ * k),
+                          SkRect::MakeXYWH(static_cast<SkScalar>(cachedDrawX_), static_cast<SkScalar>(cachedDrawY_),
+                                           static_cast<SkScalar>(cachedDrawW_), static_cast<SkScalar>(cachedDrawH_)),
+                          SkSamplingOptions(SkFilterMode::kLinear, SkMipmapMode::kLinear),
+                          &paint, SkCanvas::kFast_SrcRectConstraint);
 }
 
 void MyPaintLayerCanvasComponent::initialize_draw_data(DrawingProgram&) {

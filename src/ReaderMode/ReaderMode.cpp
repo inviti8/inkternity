@@ -35,12 +35,20 @@ void ReaderMode::start_warmup() {
     if (world.netObjMan.is_connected()) return;
     // In reading order: pieces seen from the first waypoints first (waypoint
     // order approximates it), the rest after.
+    // Each piece is prepared at the detail the closest waypoint showing it
+    // needs (reader mode fits a waypoint's frame to the window), so reading
+    // never has to rebuild one finer mid-transition.
     std::vector<SCollision::AABB<WorldScalar>> views;
+    std::vector<std::pair<WorldScalar, double>> viewScale;   // world units per waypoint pixel, window fit
+    const Vector2f win = world.drawData.cam.viewingArea;
     if (auto& nodes = world.wpGraph.get_nodes()) {
         for (auto& info : *nodes) {
             const auto& cs = info.obj->get_coords();
             const auto ws = info.obj->get_window_size();
             const float w = static_cast<float>(ws.x()), h = static_cast<float>(ws.y());
+            const double fit = (w > 0.0f && h > 0.0f && win.x() > 0.0f && win.y() > 0.0f)
+                ? std::min(win.x() / static_cast<double>(w), win.y() / static_cast<double>(h)) : 1.0;
+            viewScale.emplace_back(cs.inverseScale, fit);
             SCollision::AABB<WorldScalar> v{cs.from_space(Vector2f{0.0f, 0.0f}), cs.from_space(Vector2f{0.0f, 0.0f})};
             for (const Vector2f& p : {Vector2f{w, 0.0f}, Vector2f{0.0f, h}, Vector2f{w, h}}) {
                 const WorldVec q = cs.from_space(p);
@@ -53,11 +61,22 @@ void ReaderMode::start_warmup() {
     for (auto* oi : world.drawProg.layerMan.get_flattened_component_list()) {
         if (!oi || oi->obj->get_comp().get_type() != CanvasComponentType::MYPAINTLAYER) continue;
         auto& mp = static_cast<const MyPaintLayerCanvasComponent&>(oi->obj->get_comp());
-        if (mp.draw_image_ready()) continue;
         size_t first = views.size();
+        int level = 3;   // seen from no waypoint: modest detail; drawing upgrades it if needed
+        bool seen = false;
         if (const auto wb = oi->obj->get_world_bounds())
-            for (size_t i = 0; i < views.size(); ++i)
-                if (SCollision::collide(views[i], wb.value())) { first = i; break; }
+            for (size_t i = 0; i < views.size(); ++i) {
+                if (!SCollision::collide(views[i], wb.value())) continue;
+                if (first == views.size()) first = i;
+                const double px = static_cast<double>(oi->obj->coords.inverseScale / viewScale[i].first) * viewScale[i].second;
+                // Headroom: the camera passes a little closer while settling,
+                // and the reader-mode layer images draw up to 1.3x the screen.
+                const int l = MyPaintLayerCanvasComponent::level_for_scale(px * 1.4);
+                level = seen ? std::min(level, l) : l;
+                seen = true;
+            }
+        mp.plan_draw_level(level);
+        if (mp.draw_image_level() <= level) continue;   // already detailed enough
         order.emplace_back(first, &mp);
     }
     std::stable_sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first < b.first; });

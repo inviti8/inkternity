@@ -449,6 +449,7 @@ void flatten_layer(DrawingProgram& drawP, bool confirmed) {
     DrawData baseDD = world.drawData;
     auto draw_region = [&](SkCanvas* canvas, const ClusterBake& cb, const WorldScalar& inv, Vector2f originPx, Vector2i size) {
         DrawData dd = baseDD;
+        dd.takingScreenshot = true;   // draw every piece directly, full detail (no screen caches, no LOD)
         dd.cam.c = CoordSpaceHelper(cb.coords.from_space(originPx), inv, 0.0);
         dd.cam.set_viewing_area(size.cast<float>());
         dd.refresh_draw_optimizing_values();
@@ -710,6 +711,7 @@ bool merge_down_baked(DrawingProgram& drawP,
     canvas->clear(SkColor4f{0.0f, 0.0f, 0.0f, 0.0f});
 
     DrawData dd = world.drawData;
+    dd.takingScreenshot = true;   // draw every piece directly, full detail (no screen caches, no LOD)
     dd.cam.c = targetCoords;
     dd.cam.set_viewing_area(resolution.cast<float>());
     dd.refresh_draw_optimizing_values();

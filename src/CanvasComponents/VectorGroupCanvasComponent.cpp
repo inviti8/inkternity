@@ -55,6 +55,8 @@ float dist_point_seg(const Vector2f& p, const Vector2f& a, const Vector2f& b) {
 
 }  // namespace
 
+std::atomic<int64_t> VectorGroupCanvasComponent::cacheBytes{0};
+
 CanvasComponentType VectorGroupCanvasComponent::get_type() const {
     return CanvasComponentType::VECTORGROUP;
 }
@@ -140,7 +142,8 @@ void VectorGroupCanvasComponent::draw(SkCanvas* canvas, const DrawData& drawData
                     const int w = static_cast<int>(std::ceil(want.width() * scale));
                     const int h = static_cast<int>(std::ceil(want.height() * scale));
                     rc = RasterCache{};
-                    if(w > 0 && h > 0 && w <= MAX_SIDE && h <= MAX_SIDE) {
+                    const int64_t bytes = int64_t(w) * h * 4;
+                    if(w > 0 && h > 0 && w <= MAX_SIDE && h <= MAX_SIDE && cacheBytes + bytes <= CACHE_BUDGET_BYTES) {
                         const SkImageInfo info = SkImageInfo::MakeN32Premul(w, h);
                         sk_sp<SkSurface> surf;
                         // Multisampled, like the window, so the triangles' edges stay smooth.
@@ -158,6 +161,7 @@ void VectorGroupCanvasComponent::draw(SkCanvas* canvas, const DrawData& drawData
                             rc.image = surf->makeImageSnapshot();
                             rc.objRect = want;
                             rc.scale = scale;
+                            rc.ticket = BudgetTicket(bytes);
                         }
                     }
                 }

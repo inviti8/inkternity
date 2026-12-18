@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 // Consolidate Vectors (INFPNT000033). A VECTORGROUP bakes many BRUSHSTROKE
 // components from one layer into a single pure-vector component: it stores the
 // source strokes' original point data (z-ascending) plus each stroke's coord
@@ -103,10 +104,25 @@ class VectorGroupCanvasComponent : public CanvasComponent {
         // an image at a little above screen resolution and reused while the
         // view stays inside it and the zoom within 2x; outside that it is
         // redrawn once. Too big to cache (zoomed far in): drawn directly.
+        // All groups' images together stay under a budget (a heavy layer has
+        // dozens of groups); past it, a group draws its strokes directly.
+        static constexpr int64_t CACHE_BUDGET_BYTES = int64_t(384) << 20;
+        static std::atomic<int64_t> cacheBytes;
+        struct BudgetTicket {   // this image's share of cacheBytes, returned when it goes
+            int64_t n = 0;
+            BudgetTicket() = default;
+            explicit BudgetTicket(int64_t bytes) : n(bytes) { cacheBytes += n; }
+            BudgetTicket(BudgetTicket&& o) noexcept : n(o.n) { o.n = 0; }
+            BudgetTicket& operator=(BudgetTicket&& o) noexcept { if(this != &o) { cacheBytes -= n; n = o.n; o.n = 0; } return *this; }
+            BudgetTicket(const BudgetTicket&) = delete;
+            BudgetTicket& operator=(const BudgetTicket&) = delete;
+            ~BudgetTicket() { cacheBytes -= n; }
+        };
         struct RasterCache {
             sk_sp<SkImage> image;
             SkRect objRect = SkRect::MakeEmpty();   // group-object-space area the image covers
             float scale = 0.0f;                     // image pixels per object unit
+            BudgetTicket ticket;
         };
         mutable RasterCache rasterCache;
         SCollision::AABB<float> bounds;
