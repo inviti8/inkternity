@@ -389,11 +389,12 @@ jobs:
         run: |
           # The rc37 DMG shipped a binary with no LC_RPATH, so dyld could
           # not resolve @rpath/libc2pa_c.dylib and the app died at launch.
-          # Mount the DMG and check every @rpath dependency resolves.
-          DMG=$(ls build/Release/*.dmg | head -1)
-          MNT=$(mktemp -d)
-          hdiutil attach -nobrowse -readonly -mountpoint "$MNT" "$DMG"
-          BIN="$MNT/inkternity.app/Contents/MacOS/inkternity"
+          # Check every @rpath dependency of the staged app CPack put in
+          # the DMG resolves. (Mounting the DMG itself doesn't work here:
+          # its licence agreement makes `hdiutil attach` cancel.)
+          BIN=$(find build/Release/_CPack_Packages -path '*inkternity.app/Contents/MacOS/inkternity' -type f | head -1)
+          [ -n "$BIN" ] || { echo "staged app not found"; exit 1; }
+          echo "checking $BIN"
           DIR=$(dirname "$BIN")
           RPATHS=$(otool -l "$BIN" | awk '/LC_RPATH/{f=1} f&&/ path /{print $2; f=0}')
           echo "LC_RPATHs: ${RPATHS:-<none>}"
@@ -406,7 +407,6 @@ jobs:
             done
             if [ $FOUND = 1 ]; then echo "ok  $LIB"; else echo "MISSING $LIB"; FAIL=1; fi
           done
-          hdiutil detach "$MNT"
           exit $FAIL
 
       - name: Code-sign DMG wrapper
