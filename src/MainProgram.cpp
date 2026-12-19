@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "MainProgram.hpp"
 #include "Diagnostics/RenderStats.hpp"
 #include <chrono>
@@ -197,7 +198,14 @@ void MainProgram::update_scale_and_density() {
 }
 
 float MainProgram::get_scale_and_density_factor_gui() {
-    return window.scale * window.density;
+    // The window is measured in pixels, so this is GUI units -> pixels.
+    // SDL_GetWindowDisplayScale already includes the pixel density
+    // (display scale = pixel density * content scale), so multiplying the
+    // two counted the density twice: 4x instead of 2x on a Retina Mac.
+    // Windows/X11/Android report density 1, so they are unaffected. The
+    // max() covers the web build, where scale is forced to 1 above. With
+    // "apply display scale" off, density alone keeps one unit = one point.
+    return conf.applyDisplayScale ? std::max(window.scale, window.density) : window.density;
 }
 
 void MainProgram::refresh_draw_surfaces() {
