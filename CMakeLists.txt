@@ -885,8 +885,19 @@ if(APPLE OR WIN32)
     # the rc17 notarization rejection — the build-tree signature was
     # valid on disk, but cpack's internal install step relinked the
     # binary before DMG'ing it.
+    #
+    # These have to be target properties: main already exists here, so
+    # setting CMAKE_BUILD_WITH_INSTALL_RPATH alone never reached it. And
+    # INSTALL_RPATH must name where libc2pa_c.dylib (install name
+    # @rpath/libc2pa_c.dylib) is staged, Contents/MacOS beside the
+    # binary. Without it the shipped binary had no LC_RPATH at all and
+    # dyld refused to launch it ("Library not loaded:
+    # @rpath/libc2pa_c.dylib ... no LC_RPATH's found").
     if(APPLE)
         set(CMAKE_BUILD_WITH_INSTALL_RPATH TRUE)
+        set_target_properties(main PROPERTIES
+            BUILD_WITH_INSTALL_RPATH TRUE
+            INSTALL_RPATH "@executable_path")
     endif()
 
     install(TARGETS main DESTINATION .)

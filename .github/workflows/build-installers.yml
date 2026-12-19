@@ -385,6 +385,30 @@ jobs:
           cd build/Release
           cpack -G DragNDrop
 
+      - name: Check the packaged app can find its libraries
+        run: |
+          # The rc37 DMG shipped a binary with no LC_RPATH, so dyld could
+          # not resolve @rpath/libc2pa_c.dylib and the app died at launch.
+          # Mount the DMG and check every @rpath dependency resolves.
+          DMG=$(ls build/Release/*.dmg | head -1)
+          MNT=$(mktemp -d)
+          hdiutil attach -nobrowse -readonly -mountpoint "$MNT" "$DMG"
+          BIN="$MNT/inkternity.app/Contents/MacOS/inkternity"
+          DIR=$(dirname "$BIN")
+          RPATHS=$(otool -l "$BIN" | awk '/LC_RPATH/{f=1} f&&/ path /{print $2; f=0}')
+          echo "LC_RPATHs: ${RPATHS:-<none>}"
+          FAIL=0
+          for LIB in $(otool -L "$BIN" | awk 'NR>1{print $1}' | grep '^@rpath/'); do
+            NAME=${LIB#@rpath/}; FOUND=0
+            for RP in $RPATHS; do
+              RP=${RP//@executable_path/$DIR}; RP=${RP//@loader_path/$DIR}
+              [ -f "$RP/$NAME" ] && FOUND=1
+            done
+            if [ $FOUND = 1 ]; then echo "ok  $LIB"; else echo "MISSING $LIB"; FAIL=1; fi
+          done
+          hdiutil detach "$MNT"
+          exit $FAIL
+
       - name: Code-sign DMG wrapper
         if: steps.mac_sign_check.outputs.have_cert == 'true'
         run: |
