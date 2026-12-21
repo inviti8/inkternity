@@ -49,11 +49,10 @@ const char* StellarCli::asset_triple() noexcept {
 }
 
 const char* StellarCli::archive_ext() noexcept {
-#if defined(_WIN32)
-    return ".zip";
-#else
+    // Every platform's release asset is a .tar.gz, Windows included
+    // (stellar-cli-<ver>-x86_64-pc-windows-msvc.tar.gz). This used to say
+    // ".zip" on Windows, which 404s: the auto-install never worked there.
     return ".tar.gz";
-#endif
 }
 
 const char* StellarCli::binary_name() noexcept {
@@ -430,6 +429,20 @@ void StellarCli::poll_install() {
 
         const auto status = pendingDownload_->status.load();
         if (status == FileDownloader::DownloadData::Status::SUCCESS) {
+            // A 404 comes back as a "successful" download of a tiny error
+            // body. A real archive is tens of megabytes and starts with the
+            // gzip magic; refuse anything else here, with a clear reason.
+            const std::string& body = pendingDownload_->str;
+            if (body.size() < 100000 ||
+                static_cast<unsigned char>(body[0]) != 0x1f ||
+                static_cast<unsigned char>(body[1]) != 0x8b) {
+                lastError_ = "Download did not return the stellar CLI archive ("
+                    + std::to_string(body.size()) + " bytes from " + release_url() + ").";
+                availability_ = Availability::InstallFailed;
+                stage_ = InstallStage::Failed;
+                pendingDownload_.reset();
+                return;
+            }
             // Persist the body to the archive path.
             std::ofstream f(pendingArchivePath_, std::ios::binary | std::ios::trunc);
             if (!f) {
@@ -497,8 +510,16 @@ bool StellarCli::extract_archive(const std::filesystem::path& archive,
     if (ec) return false;
 
 #if defined(_WIN32)
-    // Windows: use bsdtar from System32 (ships since Win10 1803).
-    auto r = run_subprocess({"tar.exe", "-xf",
+    // Windows: use bsdtar from System32 (ships since Win10 1803), by its full
+    // path. A bare "tar.exe" picks up whichever tar is first on PATH; with Git
+    // for Windows' tools ahead of System32 that is GNU tar, which reads the
+    // "D:" of a drive path as a remote host and fails ("Cannot connect to D:").
+    std::string tarExe = "tar.exe";
+    if (const char* root = std::getenv("SystemRoot")) {
+        const auto sys = std::filesystem::path(root) / "System32" / "tar.exe";
+        if (std::filesystem::exists(sys, ec)) tarExe = sys.string();
+    }
+    auto r = run_subprocess({tarExe, "-xf",
                               archive.string(), "-C", destDir.string()});
 #else
     auto r = run_subprocess({"tar", "-xzf",
