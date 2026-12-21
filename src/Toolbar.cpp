@@ -1814,7 +1814,7 @@ void Toolbar::on_ai_inference_toggle() {
     std::string key, endpoint;
     if (!AI::ReangleFlow::resolve_config(main.conf, key, endpoint)) {
         Logger::get().log("USERINFO",
-            "Set the HVYM Tools API key in Settings \xE2\x86\x92 Debug first.");
+            "AI tools need this app's wallet key, which isn't available.");
         return;
     }
     if (!aiPaymentConsented) {
@@ -3356,8 +3356,8 @@ void Toolbar::general_settings_inner_gui() {
                 case GSETTINGS_DEBUG: {
                     general_scroll_area("debug settings menu", [&] {
                         checkbox_boolean_field(gui, "show performance metrics", "Show metrics", &showPerformance);
-                        text_label_light(gui, "AI Reangle service (leave blank to use HVYM_TOOLS_KEY / HVYM_TOOLS_ENDPOINT env vars)");
-                        input_text_field(gui, "hvym tools key", "HVYM Tools API key", &main.conf.hvymToolsKey);
+                        text_label_light(gui, "AI service overrides for developers (normally leave both blank)");
+                        input_text_field(gui, "hvym tools key", "Legacy shared API key (no longer needed)", &main.conf.hvymToolsKey);
                         input_text_field(gui, "hvym tools endpoint", "HVYM Tools endpoint (blank = https://img.hvym.link)", &main.conf.hvymToolsEndpoint);
                         input_scalars_field(gui, "jump transition easing", "Jump easing", &main.conf.jumpTransitionEasing, 4, -10.0f, 10.0f, { .decimalPrecision = 2 });
                         input_scalar_field<int>(gui, "image load max threads", "Maximum image loading threads", &ImageResourceDisplay::IMAGE_LOAD_THREAD_COUNT_MAX, 1, 10000);

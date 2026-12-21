@@ -51,7 +51,8 @@ long post_warm_pay(const std::string& baseUrl, const std::string& apiKey,
                              "\",\"tool\":\"" + tool + "\"}";
 
     curl_slist* headers = nullptr;
-    headers = curl_slist_append(headers, ("X-API-Key: " + apiKey).c_str());
+    if (!apiKey.empty())   // legacy shared key: optional override, retired server-side
+        headers = curl_slist_append(headers, ("X-API-Key: " + apiKey).c_str());
     headers = curl_slist_append(headers, "Content-Type: application/json");
     headers = curl_slist_append(headers, ("X-Payment: " + txHash).c_str());
     for (const auto& h : RequestSigner::sign_request("POST", "/warm/pay", tool, ""))

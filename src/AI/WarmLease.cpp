@@ -132,7 +132,8 @@ WarmResult post_warm(const std::string& baseUrl, const std::string& key,
     std::string resp;
 
     curl_slist* headers = nullptr;
-    headers = curl_slist_append(headers, ("X-API-Key: " + key).c_str());
+    if (!key.empty())   // legacy shared key: optional override, retired server-side
+        headers = curl_slist_append(headers, ("X-API-Key: " + key).c_str());
     headers = curl_slist_append(headers, "Content-Type: application/json");
     headers = append_signed_headers(headers, "POST", tool, leaseId);
 
@@ -225,7 +226,8 @@ void delete_warm(const std::string& baseUrl, const std::string& key,
     const std::string body = warm_body(tool, leaseId);   // include tool — releasing
     std::string resp;                                    // the wrong tool leaks the lease
     curl_slist* headers = nullptr;
-    headers = curl_slist_append(headers, ("X-API-Key: " + key).c_str());
+    if (!key.empty())   // legacy shared key: optional override, retired server-side
+        headers = curl_slist_append(headers, ("X-API-Key: " + key).c_str());
     headers = curl_slist_append(headers, "Content-Type: application/json");
     headers = append_signed_headers(headers, "DELETE", tool, leaseId);
     curl_easy_setopt(c, CURLOPT_URL, url.c_str());

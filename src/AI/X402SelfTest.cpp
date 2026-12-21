@@ -28,7 +28,7 @@ long post_warm(const std::string& endpoint, const std::string& key,
     const std::string body = std::string("{\"tool\":\"") + tool + "\",\"label\":\"" + pubkey + "\"}";
 
     curl_slist* h = nullptr;
-    h = curl_slist_append(h, ("X-API-Key: " + key).c_str());
+    if (!key.empty()) h = curl_slist_append(h, ("X-API-Key: " + key).c_str());
     h = curl_slist_append(h, "Content-Type: application/json");
     for (const auto& hd : RequestSigner::sign_request("POST", "/warm", tool, ""))
         h = curl_slist_append(h, (hd.name + ": " + hd.value).c_str());

@@ -1,4 +1,5 @@
 #include "ReangleFlow.hpp"
+#include "RequestSigner.hpp"
 
 #include "ReangleClient.hpp"
 #include "ServiceCapture.hpp"       // capture_has_content / encode_capture_png (shared)
@@ -43,7 +44,10 @@ bool ReangleFlow::resolve_config(const GlobalConfig& conf, std::string& key,
     endpoint = !conf.hvymToolsEndpoint.empty()
                    ? conf.hvymToolsEndpoint
                    : env_or("HVYM_TOOLS_ENDPOINT", "https://img.hvym.link");
-    return !key.empty();
+    // The shared key is retired: the wallet signature (RequestSigner, from
+    // DevKeys) plus payment is the gate. A key is still sent if one is set, as
+    // a developer override for a proxy that has not enforced signatures yet.
+    return RequestSigner::available() || !key.empty();
 }
 
 bool ReangleFlow::is_busy() { return gPending != nullptr; }
@@ -90,8 +94,7 @@ void ReangleFlow::start(DrawingProgram& drawP, std::vector<uint8_t> png,
     std::string key, endpoint;
     if (!ReangleFlow::resolve_config(drawP.world.main.conf, key, endpoint)) {
         Logger::get().log("USERINFO",
-            "Reangle is not configured — set the HVYM Tools API key in Settings \xe2\x86\x92 "
-            "Debug (or the HVYM_TOOLS_KEY environment variable).");
+            "AI tools need this app's wallet key, which isn't available.");
         return;
     }
     gPendingRegion = region;

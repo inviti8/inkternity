@@ -261,8 +261,8 @@ std::shared_ptr<ToolClient::Request> ToolClient::request(
         const std::string& toolName, std::vector<Field> fields, long timeoutSeconds) {
     auto req = std::make_shared<Request>();
 
-    if (baseUrl.empty() || apiKey.empty()) {
-        req->error = "The " + toolName + " tool is not configured (set the endpoint URL and API key).";
+    if (baseUrl.empty()) {
+        req->error = "The " + toolName + " tool is not configured (no endpoint URL).";
         req->status = Request::Status::FAILURE;
         return req;
     }
@@ -295,7 +295,8 @@ std::shared_ptr<ToolClient::Request> ToolClient::request(
     // signed-identity headers so the proxy attributes inference to the wallet
     // pubkey, not the shared key (AI_BILLING_INTEGRATION.md §5-6). No-op when
     // no DevKeys identity is loaded.
-    h->headers = curl_slist_append(h->headers, ("X-API-Key: " + apiKey).c_str());
+    if (!apiKey.empty())   // legacy shared key: optional override, retired server-side
+        h->headers = curl_slist_append(h->headers, ("X-API-Key: " + apiKey).c_str());
     for (const auto& sh : RequestSigner::sign_request("POST", "/tools/" + toolName, toolName, ""))
         h->headers = curl_slist_append(h->headers, (sh.name + ": " + sh.value).c_str());
     curl_easy_setopt(h->easy, CURLOPT_HTTPHEADER, h->headers);

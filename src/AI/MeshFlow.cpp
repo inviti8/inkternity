@@ -102,15 +102,13 @@ void MeshFlow::start(DrawingProgram& drawP, std::vector<uint8_t> png,
     trace("start: entered, png " + std::to_string(png.size()) + " bytes");
     std::string key, endpoint;
     if (!ReangleFlow::resolve_config(drawP.world.main.conf, key, endpoint)) {
-        trace("start: NOT CONFIGURED — no API key (endpoint='" + endpoint + "')");
+        trace("start: NOT CONFIGURED — no wallet identity (endpoint='" + endpoint + "')");
         Logger::get().log("USERINFO",
-            "AI tools are not configured — set the HVYM Tools API key in Settings \xe2\x86\x92 "
-            "Debug (or the HVYM_TOOLS_KEY environment variable).");
+            "AI tools need this app's wallet key, which isn't available.");
         return;
     }
     // NEVER log the key value — only that it is present and its length (security).
-    trace("start: config OK — endpoint='" + endpoint + "', key present (len " +
-          std::to_string(key.size()) + ")");
+    trace("start: config OK — endpoint='" + endpoint + "'");
 
     ToolClient::Field image;
     image.name = "image";
