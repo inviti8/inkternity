@@ -1006,6 +1006,19 @@ void Toolbar::top_toolbar() {
                                 .isSelected = (aiState != WL::State::OFF && aiState != WL::State::FAILED),
                                 .onClick = [this] { on_ai_inference_toggle(); }
                             });
+                            // The wallet that pays for AI: balance at a glance,
+                            // click for the address, QR code and funding steps.
+                            if (main.devKeys.is_loaded()) {
+                                const std::string usdc = aiWallet.usdc_label();
+                                text_button(gui, "ai wallet button", usdc.empty() ? std::string("Wallet") : usdc, {
+                                    .drawType = SelectableButton::DrawType::TRANSPARENT_ALL,
+                                    .isSelected = aiWallet.fund_popup_open(),
+                                    .onClick = [this] {
+                                        aiConsentPopoverOpen = false;
+                                        aiWallet.open_fund_popup(main);
+                                    }
+                                });
+                            }
                             if (aiConsentPopoverOpen) ai_consent_popover(tileEl);
                         }
                     });
@@ -1880,6 +1893,17 @@ void Toolbar::ai_frame_update() {
     using WL = AI::WarmLease;
     auto& gui = main.g.gui;
     aiWallet.pump(main);
+
+    // Keep the balance on the wallet button current: once on entry, then
+    // every minute while AI is on and spending (checked on layout passes).
+    if (main.devKeys.is_loaded() && !aiWallet.fund_popup_open()) {
+        const auto now = std::chrono::steady_clock::now();
+        const auto every = WL::any_enabled() ? std::chrono::seconds(60) : std::chrono::minutes(10);
+        if (now - aiBalanceCheckedAt > every) {
+            aiBalanceCheckedAt = now;
+            aiWallet.refresh_balance(main, main.devKeys.app_pubkey());
+        }
+    }
 
     if (aiAwaitingCli) {
         auto& cli = C2PA::shared_stellar_cli(main.conf.configPath);

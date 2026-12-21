@@ -280,6 +280,7 @@ class Toolbar {
         // The wallet as the AI flow sees it: balance on the consent card and
         // the Fund popup. Separate instance from the settings screen's panel.
         C2PA::WalletPanel aiWallet;
+        std::chrono::steady_clock::time_point aiBalanceCheckedAt{};
         // Enabling AI is waiting on the one-time stellar CLI download.
         bool aiAwaitingCli = false;
         std::string aiPendingEndpoint, aiPendingKey;

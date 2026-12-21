@@ -79,6 +79,10 @@ std::string WalletPanel::balance_summary() const {
     return t;
 }
 
+std::string WalletPanel::usdc_label() const {
+    return (haveObservedXlm_ && usdcLine_) ? trim_amount(observedUsdc_) + " USDC" : std::string{};
+}
+
 void WalletPanel::refresh_balance(MainProgram& main, const std::string& app_pubkey) {
     if (state_ == FetchState::InFlight) return;
     if (app_pubkey.empty()) return;
@@ -334,7 +338,8 @@ void WalletPanel::pump(MainProgram& main) {
     // Heartbeat. The GUI only re-lays-out when marked dirty, and fetches,
     // installs and the worker all finish off the main thread, so keep
     // ticking while any of them is live (same pattern as GUIFloatAnimation).
-    if (fundPopupOpen_ || trustJob_ || trustWanted_) gui.set_to_layout();
+    if (fundPopupOpen_ || trustJob_ || trustWanted_ || state_ == FetchState::InFlight)
+        gui.set_to_layout();
 }
 
 void WalletPanel::render(MainProgram& main) {
@@ -345,12 +350,7 @@ void WalletPanel::render(MainProgram& main) {
 
     pump(main);
 
-    if (!main.devKeys.is_loaded()) {
-        text_label(gui, "App keypair not loaded — wallet unavailable.");
-        return;
-    }
-
-    std::string pubkey = main.devKeys.app_pubkey();
+    std::string pubkey = main.devKeys.is_loaded() ? main.devKeys.app_pubkey() : std::string{};
 
     CLAY_AUTO_ID({
         .layout = {
@@ -360,15 +360,23 @@ void WalletPanel::render(MainProgram& main) {
             .childAlignment = { .x = CLAY_ALIGN_X_LEFT, .y = CLAY_ALIGN_Y_TOP },
             .layoutDirection = CLAY_TOP_TO_BOTTOM,
         },
-        .backgroundColor = convert_vec4<Clay_Color>(io.theme->backColor1),
     }) {
         text_button(gui, "c2pa wallet toggle",
             open_ ? "[-] Wallet" : "[+] Wallet", {
             .wide = true,
-            .onClick = [this] { open_ = !open_; },
+            .onClick = [this, &main] {
+                open_ = !open_;
+                if (open_ && main.devKeys.is_loaded())
+                    refresh_balance(main, main.devKeys.app_pubkey());
+            },
         });
-        if (open_) {
-        text_label(gui, "Funding address (same as your app identity):");
+        if (open_ && pubkey.empty()) {
+            text_label(gui, "App keypair not loaded — wallet unavailable.");
+        } else if (open_) {
+        text_label(gui,
+            "This app's own wallet. It pays for AI tools (in USDC) and for "
+            "the one-time verifiable publishing registration (in XLM).");
+        text_label(gui, "Wallet address (same as your app identity):");
         input_text_field(gui, "c2pa wallet pubkey display", "App pubkey", &pubkey, {
             .immutable = true,
         });
@@ -394,7 +402,7 @@ void WalletPanel::render(MainProgram& main) {
         const std::string balanceLabel = state_ == FetchState::InFlight
             ? "Checking balance..."
             : (lastBalanceText_.empty()
-                ? "Balance: (click Refresh to check)"
+                ? "Balance: not checked yet"
                 : lastBalanceText_);
         text_label(gui, balanceLabel.c_str());
 
@@ -421,10 +429,10 @@ void WalletPanel::render(MainProgram& main) {
         }
 
         text_label_light(gui,
-            "Approximately 5 XLM is needed in this account to register "
-            "or maintain verifiable publishing. AI tools are paid in USDC. "
-            "Fund it from any Stellar wallet (Lobstr, Solar, Freighter) "
-            "— Inkternity never holds custody.");
+            "AI tools: about 3 XLM to open the wallet, then USDC to spend. "
+            "Verifiable publishing: about 5 XLM to register. "
+            "Send funds from any Stellar wallet or exchange (Lobstr, Solar, "
+            "Freighter) — Inkternity never holds custody.");
         }  // if (open_)
 
     }

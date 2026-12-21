@@ -473,6 +473,10 @@ void FileSelectScreen::settings_view() {
         // on the toggle state + (in future tasks) the registration
         // status. Per the crypto-averse UX constraint, the word
         // "Stellar" deliberately doesn't appear in the toggle copy.
+        // The wallet has its own section: AI tools use it too, so it must not
+        // depend on verifiable publishing being switched on.
+        c2paWalletPanel.render(main);
+
         verifiable_publishing_section();
 
         // DISTRIBUTION-PHASE1.md §4.3 — auto-hosting status.
@@ -691,7 +695,9 @@ void FileSelectScreen::verifiable_publishing_section() {
                 if (!c2paWalletPrevEnabled && main.devKeys.is_loaded()) {
                     c2paWalletPanel.refresh_balance(main, main.devKeys.app_pubkey());
                 }
-                c2paWalletPanel.render(main);
+                text_label_light(gui,
+                    "Registration is paid from this app's wallet: see the "
+                    "Wallet section above to fund it.");
 
                 // Registration walkthrough (I10). Lazy-built — first
                 // toggle-ON pays the StellarCli PATH probe + KeyStore init;

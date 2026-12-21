@@ -33,8 +33,9 @@ namespace C2PA {
 
 class WalletPanel {
 public:
-    // Render the wallet block. Call only when the gateway toggle is ON
-    // (FileSelectScreen::verifiable_publishing_section gates this).
+    // Render the wallet as its own collapsible lobby section ("[+] Wallet").
+    // It serves both AI tools (USDC) and verifiable publishing (XLM), so it
+    // is shown whether or not either of those is switched on.
     void render(MainProgram& main);
 
     // Kick off an async Horizon GET for the given G-address. No-op if a
@@ -79,6 +80,8 @@ public:
     double usdc() const noexcept { return observedUsdc_; }
     // One line for a compact UI, e.g. "2.5 XLM · 4.25 USDC".
     std::string balance_summary() const;
+    // Just the spendable part, e.g. "4.25 USDC"; "" until USDC is enabled.
+    std::string usdc_label() const;
     // The USDC issuer for the app's current network (Circle).
     static std::string usdc_issuer(MainProgram& main);
     // XLM needed before USDC can be enabled: 1 (account) + 0.5 (trustline) + fees.
@@ -95,10 +98,9 @@ private:
     std::string lastBalanceText_;   // display copy (set in render after a fetch resolves)
     bool isFunded_ = false;          // last successful read had a native balance
 
-    // Section-fold state. Defaults open so the artist sees the funding
-    // address + balance immediately on first reveal; click the header
-    // to collapse when focusing on the registration walkthrough below.
-    bool open_ = true;
+    // Section-fold state. Collapsed by default, like the other lobby
+    // sections; opening it checks the balance.
+    bool open_ = false;
 
     // Fund popup state. The popup is a floating modal (attached to the
     // GUIManager root, centered on screen) that surfaces the funding
