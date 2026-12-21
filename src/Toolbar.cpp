@@ -14,6 +14,7 @@
 #include "AI/MeshFlow.hpp"                     // AI mesh reference: sketch → untextured 3D
 #include "AI/WarmLease.hpp"                    // AI inference warm-lease (header toggle)
 #include "C2PA/SharedStellarCli.hpp"           // shared stellar CLI for the 402 pay path
+#include "C2PA/StellarCli.hpp"
 #include "Diagnostics/RenderStats.hpp"
 #include "FileHelpers.hpp"
 #include "GUIStuff/Elements/MemoryImageDisplay.hpp"
@@ -985,8 +986,10 @@ void Toolbar::top_toolbar() {
                 // reangle and mesh are separate GPU endpoints; the toggle warms BOTH
                 // (each its own lease) so either tool is ready. The indicator is the
                 // COMBINED state — "ready" only once both leases are warm.
+                ai_frame_update();
                 const WL::State aiState = WL::combined_state();
                 const std::string aiLabel =
+                    aiAwaitingCli                 ? "AI: setting up\xE2\x80\xA6" :
                     aiState == WL::State::WARM    ? "AI: ready" :
                     aiState == WL::State::WARMING ? "AI: warming\xE2\x80\xA6" :
                     aiState == WL::State::PAYING  ? "AI: paying\xE2\x80\xA6" :
@@ -1806,6 +1809,10 @@ void Toolbar::avatar_popover(Element* triggerTile) {
 void Toolbar::on_ai_inference_toggle() {
     using WL = AI::WarmLease;
     auto& gui = main.g.gui;
+    if (aiAwaitingCli) {            // cancel a pending enable
+        aiAwaitingCli = false;
+        return;
+    }
     if (WL::any_enabled()) {
         WL::disable_all();
         Logger::get().log("USERINFO", "AI inference leases released.");
@@ -1820,6 +1827,8 @@ void Toolbar::on_ai_inference_toggle() {
     if (!aiPaymentConsented) {
         // "Confirm first": show the one-time cost card; enabling happens on Enable.
         aiConsentPopoverOpen = true;
+        if (main.devKeys.is_loaded())
+            aiWallet.refresh_balance(main, main.devKeys.app_pubkey());
         gui.set_to_layout();
         return;
     }
@@ -1828,6 +1837,27 @@ void Toolbar::on_ai_inference_toggle() {
 
 void Toolbar::enable_ai_inference(const std::string& endpoint, const std::string& apiKey) {
     using WL = AI::WarmLease;
+    // Paying needs the stellar CLI. It is fetched on first use; hold the enable
+    // until it lands (ai_frame_update finishes the job) so the renewal thread
+    // never sees a half-installed tool.
+    if (main.devKeys.is_loaded()) {
+        auto& cli = C2PA::shared_stellar_cli(main.conf.configPath);
+        using Av = C2PA::StellarCli::Availability;
+        if (cli.availability() != Av::SystemPath && cli.availability() != Av::Cached) {
+            if (cli.availability() != Av::InstallInProgress && !cli.start_install()) {
+                Logger::get().log("USERINFO",
+                    "Could not set up AI payments: " + cli.last_error());
+                return;
+            }
+            aiAwaitingCli     = true;
+            aiPendingEndpoint = endpoint;
+            aiPendingKey      = apiKey;
+            Logger::get().log("USERINFO",
+                "Setting up AI payments (one-time download)\xE2\x80\xA6");
+            main.g.gui.set_to_layout();
+            return;
+        }
+    }
     // Hand the renewal thread the wallet identity + shared stellar CLI so it can
     // answer a 402 by buying a warm window on-chain (payer == identity).
     if (main.devKeys.is_loaded()) {
@@ -1844,6 +1874,38 @@ void Toolbar::enable_ai_inference(const std::string& endpoint, const std::string
     WL::enable(endpoint, apiKey, "mesh");
     Logger::get().log("USERINFO",
         "Warming AI inference\xE2\x80\xA6 both tools unlock once it reads \"ready\".");
+}
+
+void Toolbar::ai_frame_update() {
+    using WL = AI::WarmLease;
+    auto& gui = main.g.gui;
+    aiWallet.pump(main);
+
+    if (aiAwaitingCli) {
+        auto& cli = C2PA::shared_stellar_cli(main.conf.configPath);
+        cli.poll_install();
+        using Av = C2PA::StellarCli::Availability;
+        if (cli.availability() == Av::SystemPath || cli.availability() == Av::Cached) {
+            aiAwaitingCli = false;
+            enable_ai_inference(aiPendingEndpoint, aiPendingKey);
+        } else if (cli.availability() != Av::InstallInProgress) {
+            aiAwaitingCli = false;
+            Logger::get().log("USERINFO",
+                "Could not set up AI payments: " + cli.last_error());
+        }
+        gui.set_to_layout();   // the install finishes off the main thread
+    }
+
+    // A window purchase failed for lack of funds. Retrying every few seconds
+    // cannot fix that: stop, and show the artist where to send funds.
+    if (WL::take_needs_funds()) {
+        WL::disable_all();
+        Logger::get().log("USERINFO",
+            "Your wallet needs USDC to run AI tools. AI is off until it is funded.");
+        aiWallet.open_fund_popup(main);
+    }
+
+    aiWallet.render_fund_popup(main);
 }
 
 void Toolbar::ai_consent_popover(Element* triggerTile) {
@@ -1870,6 +1932,19 @@ void Toolbar::ai_consent_popover(Element* triggerTile) {
                     "AI tools run on a GPU you pay for from your wallet \xE2\x80\x94 about "
                     "$0.05 a minute while it's on. Time is bought automatically as you "
                     "work; switch AI off any time to stop.");
+                {
+                    const std::string bal = aiWallet.balance_summary();
+                    text_label_light(gui, bal.empty() ? std::string("Wallet: checking\xE2\x80\xA6")
+                                                      : "Wallet: " + bal);
+                }
+                text_button(gui, "ai consent fund", "Fund wallet", TextButtonOptions{
+                    .wide = true,
+                    .onClick = [this, &gui] {
+                        aiConsentPopoverOpen = false;
+                        aiWallet.open_fund_popup(main);
+                        gui.set_to_layout();
+                    }
+                });
                 text_button(gui, "ai consent enable", "Enable", TextButtonOptions{
                     .wide = true,
                     .onClick = [this, &gui] {

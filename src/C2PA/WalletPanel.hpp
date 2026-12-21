@@ -56,6 +56,34 @@ public:
     // before reading this.
     bool is_funded() const noexcept { return isFunded_; }
 
+    // --- pieces of render(), usable on their own -------------------------
+    // The AI toggle (Toolbar) shows the same Fund popup without the settings
+    // block: call pump() then render_fund_popup() every layout pass.
+    //
+    // pump(): drain a resolved balance fetch, advance a stellar CLI install,
+    // collect a finished "enable USDC" job, and start one automatically when
+    // the Fund popup is open and enough XLM has arrived.
+    void pump(MainProgram& main);
+    void render_fund_popup(MainProgram& main);
+    void open_fund_popup(MainProgram& main);
+    bool fund_popup_open() const noexcept { return fundPopupOpen_; }
+
+    // USDC (what AI warm time is paid in). A Stellar account cannot receive
+    // USDC until it holds a trustline for it, which costs 0.5 XLM of reserve;
+    // enable_usdc() opens one on a worker thread through the shared stellar
+    // CLI (installing the CLI first if needed).
+    void enable_usdc(MainProgram& main);
+    bool usdc_enabled() const noexcept { return usdcLine_; }
+    bool has_observed() const noexcept { return haveObservedXlm_; }
+    double xlm()  const noexcept { return observedXlm_; }
+    double usdc() const noexcept { return observedUsdc_; }
+    // One line for a compact UI, e.g. "2.5 XLM · 4.25 USDC".
+    std::string balance_summary() const;
+    // The USDC issuer for the app's current network (Circle).
+    static std::string usdc_issuer(MainProgram& main);
+    // XLM needed before USDC can be enabled: 1 (account) + 0.5 (trustline) + fees.
+    static constexpr double kXlmToEnableUsdc = 1.6;
+
 private:
     enum class FetchState {
         Idle,        // never fetched, or last fetch fully resolved
@@ -99,6 +127,23 @@ private:
     // queue silently into MainProgram::logMessages without ever
     // rendering. Cleared when the popup closes.
     std::string fundReceivedMsg_;
+
+    // USDC state from the last successful Horizon read.
+    bool   usdcLine_     = false;   // trustline exists
+    double observedUsdc_ = 0.0;
+    double baselineUsdc_ = 0.0;
+
+    // "Enable USDC" job. Running on a detached worker (the CLI round trip
+    // takes several seconds); the shared state outlives the panel.
+    struct TrustJob;
+    std::shared_ptr<TrustJob> trustJob_;
+    bool trustWanted_    = false;   // waiting on a CLI install before starting
+    bool trustAutoTried_ = false;   // auto-enable fires once per popup open
+    std::string usdcIssuerForFetch_;  // issuer the in-flight fetch is matched against
+    std::string usdcStatus_;        // "Enabling USDC…" / failure reason
+
+    static bool is_testnet(MainProgram& main);
+    void start_trust_job(MainProgram& main);
 
     // QR image cache. Lazily generated on first popup-open; reused
     // across re-opens unless the underlying pubkey changes

@@ -1,4 +1,6 @@
 #include "WarmLease.hpp"
+
+#include <atomic>
 #include "RequestSigner.hpp"
 #include "WarmPay.hpp"
 #include "X402Challenge.hpp"
@@ -49,6 +51,7 @@ std::unique_ptr<std::thread> gThread;
 bool gPayEnabled = false;
 PayContext gPayCtx;
 std::set<std::string> gConsumedPriceIds;
+std::atomic<bool> gNeedsFunds{false};
 
 // Fallback lease-metering label when no wallet identity is loaded. With a
 // DevKeys identity present, the label IS the wallet pubkey (per-user
@@ -208,6 +211,7 @@ WarmResult warm_with_pay(const std::string& baseUrl, const std::string& key,
     const SettleResult s = settle_window(*ch, tool, baseUrl, key, ctx);
     if (!s.ok) {
         Logger::get().cross_platform_println("[warm:" + tool + "] window purchase failed: " + s.error);
+        if (s.needsFunds) gNeedsFunds = true;
         return r;   // stays FAILED; the artist sees the reason in the log
     }
     {
@@ -330,6 +334,8 @@ void WarmLease::enable(const std::string& baseUrl, const std::string& apiKey,
     }
     gCv.notify_all();
 }
+
+bool WarmLease::take_needs_funds() { return gNeedsFunds.exchange(false); }
 
 void WarmLease::disable(const std::string& tool) {
     {

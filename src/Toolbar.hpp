@@ -3,6 +3,7 @@
 #include "BrushCustomizationDrawer.hpp"
 #include "SavedPresetsDrawer.hpp"
 #include "HostMode.hpp"
+#include "C2PA/WalletPanel.hpp"
 #include <include/core/SkImage.h>
 #include <include/core/SkRefCnt.h>
 #include "GUIStuff/Elements/ScrollArea.hpp"
@@ -139,6 +140,10 @@ class Toolbar {
         void on_ai_inference_toggle();
         void enable_ai_inference(const std::string& endpoint, const std::string& apiKey);
         void ai_consent_popover(GUIStuff::Element* triggerTile);
+        // Runs every layout pass beside the toggle: pumps the wallet, finishes
+        // a pending payment-tool install, reacts to "out of funds", and draws
+        // the Fund popup.
+        void ai_frame_update();
         // Pulls the master avatar PNG off disk into avatarImage_. Called
         // lazily on first render and after every save (B.M3 capture
         // callback). No-op when no avatar file exists.
@@ -272,6 +277,12 @@ class Toolbar {
         // windows auto-buy silently for the rest of the session.
         bool aiConsentPopoverOpen = false;
         bool aiPaymentConsented = false;
+        // The wallet as the AI flow sees it: balance on the consent card and
+        // the Fund popup. Separate instance from the settings screen's panel.
+        C2PA::WalletPanel aiWallet;
+        // Enabling AI is waiting on the one-time stellar CLI download.
+        bool aiAwaitingCli = false;
+        std::string aiPendingEndpoint, aiPendingKey;
 
         // File > Events… (docs/design/EVENTS.md 8).
         bool eventsPanelOpen = false;

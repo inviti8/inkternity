@@ -68,6 +68,10 @@ public:
     // none held; FAILED if any is failing; WARM only when ALL held leases are warm;
     // WARMING otherwise. (The "warm both → ready when both ready" case.)
     static State combined_state();
+    // True once a window purchase failed for lack of funds (USDC or XLM).
+    // Retrying cannot fix that, so the UI releases the leases and sends the
+    // artist to fund the wallet. take_ clears the flag as it reads it.
+    static bool  take_needs_funds();
     static bool  any_enabled();
 };
 
