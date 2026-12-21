@@ -5,8 +5,12 @@
 #include "RequestSigner.hpp"
 #include "X402Challenge.hpp"
 
+#include "../C2PA/StellarCli.hpp"
+
+#include <chrono>
 #include <curl/curl.h>
 #include <sstream>
+#include <thread>
 
 namespace AI {
 namespace {
@@ -100,6 +104,54 @@ std::string x402_selftest(const std::string& endpoint, const std::string& apiKey
     return r.str();
 }
 
+std::string ai_probe(const std::string& endpoint, const std::string& pubkey,
+                     C2PA::StellarCli& cli, bool& ok) {
+    ok = false;
+    std::ostringstream r;
+    r << "signer_available=" << (RequestSigner::available() ? "yes" : "no") << "\n";
+
+    // 1) Signed request. An unpaid identity gets 402 before any GPU is touched.
+    std::string body;
+    const long http = post_warm(endpoint, "", "reangle", pubkey, body);
+    r << "warm_http=" << http << "\n";
+    r << "warm_body=" << body.substr(0, 300) << "\n";
+    const bool netOk = (http == 402 || http == 200);
+    r << (netOk ? "PASS" : "FAIL") << ": signed request to " << endpoint << "\n";
+
+    // 2) stellar CLI: probe, install if missing, run it.
+    using Av = C2PA::StellarCli::Availability;
+    Av av = cli.probe();
+    r << "cli_asset=" << C2PA::StellarCli::asset_triple() << "\n";
+    r << "cli_url=" << C2PA::StellarCli::release_url() << "\n";
+    r << "cli_before=" << (av == Av::SystemPath ? "system-path" : av == Av::Cached ? "cached" : "not-available") << "\n";
+    if (av != Av::SystemPath && av != Av::Cached) {
+        if (!cli.start_install()) {
+            r << "FAIL: install did not start: " << cli.last_error() << "\n";
+            return r.str();
+        }
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::minutes(5);
+        while (cli.availability() == Av::InstallInProgress &&
+               std::chrono::steady_clock::now() < deadline) {
+            cli.poll_install();
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        av = cli.availability();
+        if (av != Av::SystemPath && av != Av::Cached) {
+            r << "FAIL: install did not finish: " << cli.last_error() << "\n";
+            return r.str();
+        }
+        r << "cli_installed=yes\n";
+    }
+    r << "cli_path=" << cli.binary_path().string() << "\n";
+    const auto v = cli.invoke({"--version"});
+    r << "cli_version_ok=" << (v.ok() ? "yes" : "no") << " exit=" << v.exit_code << "\n";
+    r << "cli_version_out=" << v.out.substr(0, 300) << "\n";
+    r << (v.ok() ? "PASS" : "FAIL") << ": stellar CLI runs\n";
+
+    ok = netOk && v.ok();
+    return r.str();
+}
+
 }  // namespace AI
 
 #else  // __EMSCRIPTEN__
@@ -108,6 +160,10 @@ namespace AI {
 std::string x402_selftest(const std::string&, const std::string&, const PayContext&, bool& ok) {
     ok = false;
     return "x402 selftest unavailable on this platform";
+}
+std::string ai_probe(const std::string&, const std::string&, C2PA::StellarCli&, bool& ok) {
+    ok = false;
+    return "ai probe unavailable on this platform";
 }
 }  // namespace AI
 

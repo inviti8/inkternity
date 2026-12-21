@@ -841,6 +841,48 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
         }
     }
 
+    // Installer check for CI (.github/workflows/test-installers.yml): a signed
+    // request to the AI service plus a stellar CLI install, headless, spending
+    // nothing. DevKeys is loaded from (or generated in) <config-dir>.
+    //   --ai-probe <endpoint> <config-dir> <output-file>
+    {
+        for (int i = 1; i + 3 < argc; ++i) {
+            if (std::string_view(argv[i]) != "--ai-probe") continue;
+            if (!SDL_Init(0)) return SDL_APP_FAILURE;
+            static std::string s_log;
+            Logger::get().add_log("INFO",       [&](const std::string& s){ s_log += "[INFO] "       + s + "\n"; });
+            Logger::get().add_log("USERINFO",   [&](const std::string& s){ s_log += "[USERINFO] "   + s + "\n"; });
+            Logger::get().add_log("WORLDFATAL", [&](const std::string& s){ s_log += "[WORLDFATAL] " + s + "\n"; });
+
+            const std::string endpoint = argv[i + 1];
+            const std::filesystem::path cfg(std::u8string_view(reinterpret_cast<char8_t*>(argv[i + 2])));
+            const std::filesystem::path outFile(std::u8string_view(reinterpret_cast<char8_t*>(argv[i + 3])));
+            std::error_code ec;
+            std::filesystem::create_directories(cfg, ec);
+
+            std::ofstream f(outFile, std::ios::binary | std::ios::trunc);
+            DevKeys dk;
+            dk.ensure_app_keypair(cfg);      // a fresh throwaway key if none is there
+            dk.load(cfg);
+            if (!dk.is_loaded()) {
+                f << "FAIL: DevKeys not loaded from " << cfg.string() << "\n" << s_log;
+                return SDL_APP_FAILURE;
+            }
+            AI::RequestSigner::init(dk.app_seed_bytes(), dk.app_pubkey());
+            f << "wallet=" << dk.app_pubkey() << "\n";
+            f.flush();
+
+            FileDownloader::init();          // the CLI install downloads through it
+            bool ok = false;
+            const std::string report =
+                AI::ai_probe(endpoint, dk.app_pubkey(), C2PA::shared_stellar_cli(cfg), ok);
+            FileDownloader::cleanup();
+            f << report << "\n--- log ---\n" << s_log;
+            f.close();
+            return ok ? SDL_APP_SUCCESS : SDL_APP_FAILURE;
+        }
+    }
+
     // DP1-B test harness (DISTRIBUTION-PHASE1.md §4): cross-platform
     // spawn / kill / stdin-stop / parent-death / lock-handoff exercises
     // for the side-instance auto-host plumbing. Same bypass-before-init

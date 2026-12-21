@@ -1,0 +1,227 @@
+# Test the installers of an existing release tag.
+#
+# Downloads the installers a "Build installers" run attached to a release
+# (draft or published), installs each on a clean runner, and drives the
+# packaged app headlessly. Nothing is rebuilt, so this can be re-run against
+# any tag, and against a draft before it is published.
+#
+# What it checks, per platform:
+#   1. Installer check (fails the job):
+#        - the packaged app starts at all (a missing library kills it here),
+#        - a wallet-signed request reaches the AI service over TLS and is
+#          accepted (expects "402 payment required"; nothing is spent),
+#        - the stellar CLI auto-install downloads, unpacks and runs.
+#      Driven by `inkternity --ai-probe`.
+#   2. Payment check (reported, does not fail the job): the real payment
+#      code buys a window on Stellar TESTNET against hvym-img-tools'
+#      scripts/x402_e2e_server.py (throwaway wallets, friendbot funds, fake
+#      GPU). Not gating because testnet and friendbot are sometimes down.
+#
+# What it cannot check: anything on screen (wallet panel, Fund popup, cost
+# card, display scaling), a real mainnet payment, a real GPU job.
+#
+# Needs a build that has `--ai-probe` (v0.14.0-rc41 and later). An older
+# build ignores the flag and opens its window; the step timeouts catch that.
+
+name: Test installers
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to test (e.g. v0.14.0-rc41)'
+        required: true
+      payment:
+        description: 'Also run the testnet payment check'
+        type: boolean
+        default: true
+  # After every successful tag build, test the draft it produced.
+  workflow_run:
+    workflows: ['Build installers']
+    types: [completed]
+
+# Draft releases are only visible to a token with write access to contents.
+permissions:
+  contents: write
+
+env:
+  APP_ID: com.inkternity.inkternity
+  AI_ENDPOINT: https://img.hvym.link
+  E2E_PORT: '8787'
+  E2E_KEY: e2e-key-long-enough-0123456789   # x402_e2e_server.py's fixed test key
+
+jobs:
+  test:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       startsWith(github.event.workflow_run.head_branch, 'v'))
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux,   os: ubuntu-24.04,   pattern: '*.flatpak' }
+          - { name: macos,   os: macos-15,       pattern: '*.dmg' }
+          - { name: windows, os: windows-latest, pattern: '*.msi' }
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      TAG: ${{ inputs.tag || github.event.workflow_run.head_branch }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download the installer
+        run: |
+          echo "Testing $TAG"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern '${{ matrix.pattern }}' --dir dl
+          ls -la dl
+
+      # Each platform ends by writing $GITHUB_WORKSPACE/run_app.sh (runs the
+      # packaged app with the given arguments) and exporting WORK, a directory
+      # both the runner and the app can write to.
+      - name: Install (Linux, Flatpak)
+        if: matrix.name == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y flathub org.freedesktop.Platform//25.08
+          flatpak install --user -y dl/*.flatpak
+          # Under ~/.var/app/<id> so the path is the same inside the sandbox.
+          WORK="$HOME/.var/app/$APP_ID/selftest"
+          mkdir -p "$WORK"
+          echo "WORK=$WORK" >> "$GITHUB_ENV"
+          cat > run_app.sh <<EOF
+          #!/usr/bin/env bash
+          exec flatpak run --command=inkternity $APP_ID "\$@"
+          EOF
+          chmod +x run_app.sh
+
+      - name: Install (macOS, DMG)
+        if: matrix.name == 'macos'
+        run: |
+          # The DMG carries a licence agreement, which makes a plain
+          # `hdiutil attach` stop and ask. Converting to a CD master drops it.
+          hdiutil convert dl/*.dmg -format UDTO -o app.cdr
+          mkdir mnt
+          hdiutil attach -nobrowse -readonly -mountpoint "$PWD/mnt" app.cdr
+          cp -R mnt/inkternity.app ./inkternity.app
+          hdiutil detach "$PWD/mnt"
+          codesign --verify --deep --strict --verbose=2 inkternity.app || echo "::warning::codesign verification failed"
+          WORK="$RUNNER_TEMP/ink"
+          mkdir -p "$WORK"
+          echo "WORK=$WORK" >> "$GITHUB_ENV"
+          cat > run_app.sh <<EOF
+          #!/usr/bin/env bash
+          exec "$PWD/inkternity.app/Contents/MacOS/inkternity" "\$@"
+          EOF
+          chmod +x run_app.sh
+
+      - name: Install (Windows, MSI)
+        if: matrix.name == 'windows'
+        run: |
+          MSI="$(cygpath -w "$(ls dl/*.msi | head -1)")"
+          TARGET="$(cygpath -w "$RUNNER_TEMP/inkapp")"
+          # Administrative install: unpacks the files without registering.
+          cat > unpack.ps1 <<EOF
+          \$p = Start-Process msiexec -ArgumentList '/a','"$MSI"','/qn','TARGETDIR="$TARGET"' -Wait -PassThru
+          exit \$p.ExitCode
+          EOF
+          powershell -NoProfile -File unpack.ps1
+          EXE="$(find "$RUNNER_TEMP/inkapp" -iname 'inkternity.exe' | head -1)"
+          [ -n "$EXE" ] || { echo "inkternity.exe not found in the MSI"; exit 1; }
+          echo "exe: $EXE"
+          WORK="$(cygpath -m "$RUNNER_TEMP")/ink"
+          mkdir -p "$WORK"
+          echo "WORK=$WORK" >> "$GITHUB_ENV"
+          # inkternity.exe is a GUI-subsystem program; Start-Process -Wait
+          # makes sure we wait for it and get its exit code.
+          cat > run_app.ps1 <<EOF
+          \$p = Start-Process -FilePath '$(cygpath -w "$EXE")' -WorkingDirectory '$(cygpath -w "$(dirname "$EXE")")' -ArgumentList \$args -Wait -PassThru
+          exit \$p.ExitCode
+          EOF
+          cat > run_app.sh <<EOF
+          #!/usr/bin/env bash
+          exec powershell -NoProfile -File "$(cygpath -w "$PWD/run_app.ps1")" "\$@"
+          EOF
+          chmod +x run_app.sh
+
+      - name: Installer check (launch, signed request, stellar CLI install)
+        timeout-minutes: 12
+        run: |
+          rc=0
+          ./run_app.sh --ai-probe "$AI_ENDPOINT" "$WORK/a" "$WORK/a.txt" || rc=$?
+          echo "exit code: $rc"
+          echo "----- report -----"
+          cat "$WORK/a.txt" 2>/dev/null || echo "(no report written: the app did not get as far as the check)"
+          [ "$rc" = 0 ] || exit 1
+          grep -q '^PASS: signed request' "$WORK/a.txt"
+          grep -q '^PASS: stellar CLI runs' "$WORK/a.txt"
+          grep -q '^cli_installed=yes' "$WORK/a.txt" || echo "::warning::stellar was already on PATH, so the auto-install was not exercised"
+
+      # ---- Payment check on Stellar testnet (reported, not gating) --------
+      - name: Check out the test server (hvym-img-tools)
+        if: github.event_name != 'workflow_dispatch' || inputs.payment
+        uses: actions/checkout@v4
+        with:
+          repository: inviti8/hvym-img-tools
+          path: hvym-img-tools
+
+      - name: Install uv
+        if: github.event_name != 'workflow_dispatch' || inputs.payment
+        uses: astral-sh/setup-uv@v5
+
+      - name: Payment check (testnet)
+        if: github.event_name != 'workflow_dispatch' || inputs.payment
+        continue-on-error: true
+        timeout-minutes: 20
+        run: |
+          mkdir -p "$WORK/b"
+          ( cd hvym-img-tools && uv run --extra server python scripts/x402_e2e_server.py "$E2E_PORT" "$WORK/b" ) > server.log 2>&1 &
+          SERVER=$!
+          trap 'kill $SERVER 2>/dev/null || true' EXIT
+          for i in $(seq 1 120); do
+            [ -f "$WORK/b/e2e_ready.json" ] && break
+            kill -0 $SERVER 2>/dev/null || break
+            sleep 3
+          done
+          if [ ! -f "$WORK/b/e2e_ready.json" ]; then
+            echo "::warning::test server did not come up (testnet or friendbot may be down)"
+            cat server.log
+            exit 1
+          fi
+          sleep 3   # e2e_ready.json is written just before the server binds
+          cat server.log
+
+          LOCAL="http://127.0.0.1:$E2E_PORT"
+          # Same config dir as the funded test wallet, so the stellar CLI is
+          # installed where the payment check will look for it.
+          rc=0
+          ./run_app.sh --ai-probe "$LOCAL" "$WORK/b" "$WORK/b-probe.txt" || rc=$?
+          echo "----- probe (exit $rc) -----"; cat "$WORK/b-probe.txt" 2>/dev/null || true
+
+          rc=0
+          ./run_app.sh --x402-selftest "$LOCAL" "$E2E_KEY" "$WORK/b" "$WORK/b.txt" || rc=$?
+          echo "----- payment report (exit $rc) -----"
+          cat "$WORK/b.txt" 2>/dev/null || echo "(no report written)"
+          if [ "$rc" = 0 ] && grep -q '^PASS' "$WORK/b.txt"; then
+            echo "Payment check passed."
+          else
+            echo "::warning::testnet payment check failed on ${{ matrix.name }}"
+            exit 1
+          fi
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports-${{ matrix.name }}
+          path: |
+            ${{ env.WORK }}/*.txt
+            server.log
+          if-no-files-found: ignore
+          retention-days: 7
