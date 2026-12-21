@@ -53,6 +53,16 @@ PayContext gPayCtx;
 std::set<std::string> gConsumedPriceIds;
 std::atomic<bool> gNeedsFunds{false};
 
+// Idle stop. gUsedSincePurchase: a tool request started since the last window
+// was bought. gWindowsBought: windows bought since AI was switched on (the
+// first is always bought). gIdleStop is sticky until the next enable so both
+// tools' renewals in one batch reach the same decision.
+std::atomic<bool> gUsedSincePurchase{false};
+std::atomic<int>  gToolsInFlight{0};
+std::atomic<int>  gWindowsBought{0};
+std::atomic<bool> gIdleStop{false};
+std::atomic<bool> gIdleStoppedNotice{false};
+
 // Fallback lease-metering label when no wallet identity is loaded. With a
 // DevKeys identity present, the label IS the wallet pubkey (per-user
 // attribution) — the single-string change AI_BILLING_INTEGRATION.md §5 calls
@@ -199,6 +209,20 @@ WarmResult warm_with_pay(const std::string& baseUrl, const std::string& key,
         return r;
     }
 
+    // Idle stop: a whole paid window went by without a tool request, so do not
+    // buy another. Release the leases; the artist switches AI back on to resume.
+    if (gIdleStop ||
+        (gWindowsBought > 0 && !gUsedSincePurchase && gToolsInFlight == 0)) {
+        if (!gIdleStop.exchange(true)) {
+            gIdleStoppedNotice = true;
+            Logger::get().cross_platform_println(
+                "[warm] idle for a whole paid window; not buying another");
+        }
+        std::lock_guard<std::mutex> lk(gMutex);
+        for (auto& [t, L] : gLeases) L.releaseRequested = true;
+        return r;
+    }
+
     // Don't pay the same quote twice (retry storms / settle-on-grant pending window).
     {
         std::lock_guard<std::mutex> lk(gMutex);
@@ -218,6 +242,8 @@ WarmResult warm_with_pay(const std::string& baseUrl, const std::string& key,
         std::lock_guard<std::mutex> lk(gMutex);
         if (!ch->priceId.empty()) gConsumedPriceIds.insert(ch->priceId);
     }
+    ++gWindowsBought;
+    gUsedSincePurchase = false;
     return post_warm(baseUrl, key, tool, leaseId);   // window granted (or pending) — retry
 }
 
@@ -320,6 +346,13 @@ void WarmLease::enable(const std::string& baseUrl, const std::string& apiKey,
         std::lock_guard<std::mutex> lk(gMutex);
         gUrl = baseUrl;
         gKey = apiKey;
+        bool anyHeld = false;
+        for (auto& [t, L] : gLeases) if (!L.releaseRequested) anyHeld = true;
+        if (!anyHeld) {               // a fresh switch-on: restart the idle count
+            gWindowsBought = 0;
+            gUsedSincePurchase = false;
+            gIdleStop = false;
+        }
         auto it = gLeases.find(tool);
         if (it == gLeases.end()) {
             Lease L;
@@ -336,6 +369,20 @@ void WarmLease::enable(const std::string& baseUrl, const std::string& apiKey,
 }
 
 bool WarmLease::take_needs_funds() { return gNeedsFunds.exchange(false); }
+bool WarmLease::take_idle_stopped() { return gIdleStoppedNotice.exchange(false); }
+
+void WarmLease::note_tool_started()  { gUsedSincePurchase = true; ++gToolsInFlight; }
+void WarmLease::note_tool_finished() { gUsedSincePurchase = true; --gToolsInFlight; }
+
+void WarmLease::renew_now() {
+    {
+        std::lock_guard<std::mutex> lk(gMutex);
+        const auto now = Clock::now();
+        for (auto& [t, L] : gLeases)
+            if (!L.releaseRequested && L.state != State::PAYING) L.nextRenew = now;
+    }
+    gCv.notify_all();
+}
 
 void WarmLease::disable(const std::string& tool) {
     {
@@ -435,6 +482,11 @@ WarmLease::State WarmLease::state(const std::string&) { return State::OFF; }
 float WarmLease::elapsed_s(const std::string&) { return 0.0f; }
 WarmLease::State WarmLease::combined_state() { return State::OFF; }
 bool WarmLease::any_enabled() { return false; }
+bool WarmLease::take_needs_funds() { return false; }
+bool WarmLease::take_idle_stopped() { return false; }
+void WarmLease::note_tool_started() {}
+void WarmLease::note_tool_finished() {}
+void WarmLease::renew_now() {}
 }  // namespace AI
 
 #endif

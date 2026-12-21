@@ -1,5 +1,6 @@
 #include "ToolClient.hpp"
 #include "RequestSigner.hpp"
+#include "WarmLease.hpp"
 
 #include <Helpers/Logger.hpp>
 
@@ -7,6 +8,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstring>
 #include <mutex>
 #include <thread>
@@ -33,11 +35,20 @@ struct Handler {
     // (CURL_ZERO_TERMINATED for text, explicit length for files), so the bytes
     // these Fields own must stay put until cleanup. Owned here by value.
     std::vector<ToolClient::Field> fields;
+    // For re-signing a resend after a 402 (see retry_after_payment).
+    std::string apiKey;
+    int paymentRetriesLeft = 15;
+    std::chrono::steady_clock::time_point retryAt{};
 };
+
+// Seconds between resends while the renewal loop buys the next window. 15 tries
+// cover a slow purchase (CLI pipeline + ledger close) with room to spare.
+constexpr int kPaymentRetrySeconds = 5;
 
 std::mutex gMutex;
 std::vector<Handler*> gNew;           // handed off from request(), not yet in the multi
 std::vector<Handler*> gCurrent;       // owned by the worker thread
+std::vector<Handler*> gWaiting;       // refused with 402, resent at retryAt (worker thread)
 std::atomic<bool> gShutdown{false};
 std::unique_ptr<std::thread> gThread;
 CURLM* gMulti = nullptr;
@@ -119,7 +130,8 @@ std::string json_detail(const std::vector<uint8_t>& body) {
 std::string message_for_http(const std::string& tool, long code,
                              const std::vector<uint8_t>& body) {
     switch (code) {
-        case 401: return "The " + tool + " service rejected the API key (check configuration).";
+        case 401: return "The " + tool + " service did not accept this app's wallet signature.";
+        case 402: return "Paid AI time ran out and could not be renewed \xE2\x80\x94 check the wallet balance, then switch AI on again.";
         case 413: return "Drawing is too large to send — reduce the selection size.";
         case 422: return "The " + tool + " request was malformed (internal bug).";
         case 500: return "The " + tool + " pipeline failed on this drawing — try a clearer input.";
@@ -183,6 +195,36 @@ void finish(Handler* h, CURLcode result) {
     }
 }
 
+// Auth headers for one attempt. The signature carries a time and a nonce, so a
+// resend needs a fresh one.
+void set_auth_headers(Handler* h) {
+    if (h->headers) { curl_slist_free_all(h->headers); h->headers = nullptr; }
+    if (!h->apiKey.empty())   // legacy shared key: optional override, retired server-side
+        h->headers = curl_slist_append(h->headers, ("X-API-Key: " + h->apiKey).c_str());
+    for (const auto& sh : RequestSigner::sign_request("POST", "/tools/" + h->toolName, h->toolName, ""))
+        h->headers = curl_slist_append(h->headers, (sh.name + ": " + sh.value).c_str());
+    curl_easy_setopt(h->easy, CURLOPT_HTTPHEADER, h->headers);
+}
+
+// The paid window ran out just before this request (the renewal loop only
+// notices at its next tick). The proxy refuses before reading the upload, so
+// nothing was spent: ask the loop to renew now, and resend once it has paid.
+// False when a resend is pointless (AI switched off, or out of tries).
+bool retry_after_payment(Handler* h, CURLcode result) {
+    if (result != CURLE_OK) return false;
+    long code = 0;
+    curl_easy_getinfo(h->easy, CURLINFO_RESPONSE_CODE, &code);
+    if (code != 402 || h->paymentRetriesLeft <= 0 || !WarmLease::any_enabled()) return false;
+    --h->paymentRetriesLeft;
+    h->req->glb.clear();
+    h->req->progress = 0.0f;
+    h->retryAt = std::chrono::steady_clock::now() + std::chrono::seconds(kPaymentRetrySeconds);
+    WarmLease::renew_now();
+    Logger::get().cross_platform_println(
+        "[" + h->toolName + "] paid window ended; renewing, then resending");
+    return true;
+}
+
 void free_handler(Handler* h) {
     if (h->easy) curl_easy_cleanup(h->easy);
     if (h->mime) curl_mime_free(h->mime);
@@ -221,11 +263,26 @@ void worker_update() {
                                    [&](Handler* h) { return h->easy == msg->easy_handle; });
             if (it != gCurrent.end()) {
                 Handler* h = *it;
-                finish(h, msg->data.result);
                 curl_multi_remove_handle(gMulti, h->easy);
                 gCurrent.erase(it);
-                free_handler(h);
+                if (retry_after_payment(h, msg->data.result)) {
+                    gWaiting.push_back(h);
+                } else {
+                    finish(h, msg->data.result);
+                    WarmLease::note_tool_finished();
+                    free_handler(h);
+                }
             }
+        }
+
+        // Resend requests that were waiting on a window purchase.
+        for (auto it = gWaiting.begin(); it != gWaiting.end();) {
+            Handler* h = *it;
+            if (std::chrono::steady_clock::now() < h->retryAt) { ++it; continue; }
+            set_auth_headers(h);
+            curl_multi_add_handle(gMulti, h->easy);
+            gCurrent.push_back(h);
+            it = gWaiting.erase(it);
         }
 
         if (mc != CURLM_OK) {
@@ -244,6 +301,12 @@ void worker_update() {
         free_handler(h);
     }
     gCurrent.clear();
+    for (Handler* h : gWaiting) {
+        h->req->error = "Request cancelled (application closing).";
+        h->req->status = ToolClient::Request::Status::FAILURE;
+        free_handler(h);
+    }
+    gWaiting.clear();
     curl_multi_cleanup(gMulti);
     gMulti = nullptr;
 }
@@ -295,11 +358,8 @@ std::shared_ptr<ToolClient::Request> ToolClient::request(
     // signed-identity headers so the proxy attributes inference to the wallet
     // pubkey, not the shared key (AI_BILLING_INTEGRATION.md §5-6). No-op when
     // no DevKeys identity is loaded.
-    if (!apiKey.empty())   // legacy shared key: optional override, retired server-side
-        h->headers = curl_slist_append(h->headers, ("X-API-Key: " + apiKey).c_str());
-    for (const auto& sh : RequestSigner::sign_request("POST", "/tools/" + toolName, toolName, ""))
-        h->headers = curl_slist_append(h->headers, (sh.name + ": " + sh.value).c_str());
-    curl_easy_setopt(h->easy, CURLOPT_HTTPHEADER, h->headers);
+    h->apiKey = apiKey;
+    set_auth_headers(h);
 
     // --- multipart body ----------------------------------------------------
     h->mime = curl_mime_init(h->easy);
@@ -361,6 +421,7 @@ std::shared_ptr<ToolClient::Request> ToolClient::request(
         std::scoped_lock lock(gMutex);
         gNew.push_back(h);
     }
+    WarmLease::note_tool_started();
     if (!gThread)
         gThread = std::make_unique<std::thread>(worker_update);
 

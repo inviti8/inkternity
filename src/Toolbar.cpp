@@ -1905,6 +1905,11 @@ void Toolbar::ai_frame_update() {
         aiWallet.open_fund_popup(main);
     }
 
+    if (WL::take_idle_stopped())
+        Logger::get().log("USERINFO",
+            "AI switched off: a paid window passed with no AI request, so no more "
+            "time was bought. Switch AI on again when you need it.");
+
     aiWallet.render_fund_popup(main);
 }
 
@@ -1931,7 +1936,8 @@ void Toolbar::ai_consent_popover(Element* triggerTile) {
                 text_label(gui,
                     "AI tools run on a GPU you pay for from your wallet \xE2\x80\x94 about "
                     "$0.05 a minute while it's on. Time is bought automatically as you "
-                    "work; switch AI off any time to stop.");
+                    "work; switch AI off any time to stop. It also switches itself off "
+                    "after 15 minutes without an AI request.");
                 {
                     const std::string bal = aiWallet.balance_summary();
                     text_label_light(gui, bal.empty() ? std::string("Wallet: checking\xE2\x80\xA6")

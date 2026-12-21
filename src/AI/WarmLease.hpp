@@ -72,6 +72,20 @@ public:
     // Retrying cannot fix that, so the UI releases the leases and sends the
     // artist to fund the wallet. take_ clears the flag as it reads it.
     static bool  take_needs_funds();
+
+    // --- tool activity (called by ToolClient, any thread) -----------------
+    // A tool request started / ended. Used for the idle stop below, and never
+    // to stop while a request is still running.
+    static void note_tool_started();
+    static void note_tool_finished();
+    // A tool request was refused with 402: the paid window ran out before the
+    // renewal loop noticed. Renew (and so pay) now instead of at the next tick.
+    static void renew_now();
+
+    // Idle stop: when a paid window ends and no tool request was made during
+    // it, the next window is NOT bought and the leases are released. True once
+    // that has happened; take_ clears the flag as it reads it.
+    static bool  take_idle_stopped();
     static bool  any_enabled();
 };
 
