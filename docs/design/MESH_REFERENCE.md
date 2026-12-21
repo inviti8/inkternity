@@ -1,5 +1,13 @@
 # MESH_REFERENCE.md — sketch → orbitable 3D reference (client design)
 
+> **Update 2026-12-20: the shared API key is retired.** `img.hvym.link` (proxy 0.5.0) no longer
+> checks `X-API-Key`. Every `/warm` and `/tools/*` request must carry the wallet signature
+> (`X-Ink-Pubkey` + `X-Ink-Auth`, from `src/AI/RequestSigner`), and warm time is paid in USDC
+> (`AI_BILLING_INTEGRATION.md`). The app no longer needs `HVYM_TOOLS_KEY`; it sends the key only
+> if one is set, as a developer override for a proxy with signed identity off. Where this
+> document shows `X-API-Key` or says the key is required, read it with that in mind. The
+> current wire contract is hvym-img-tools `docs/CLIENT.md`.
+
 **What this is.** The Inkternity client-side design for the service's new
 **`/tools/mesh`** endpoint: one rough sketch in, one **untextured** `.glb` out — a
 3D reference the artist orbits and *draws over*, and keeps in a library to reuse

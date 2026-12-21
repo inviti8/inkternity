@@ -1,5 +1,13 @@
 # AI_BILLING_INTEGRATION.md — warm-time billing, wallet-native, no free tier
 
+> **Update 2026-12-20: live and enforcing.** `img.hvym.link` runs proxy 0.5.0 with signed
+> identity AND payment enforced on Stellar mainnet (0.75 USDC per 900 s window), and the shared
+> API key retired (not checked server-side, not required by the app). The app gained a funding
+> path: the wallet panel shows USDC, opens the USDC trustline, and the AI cost card links to the
+> Fund popup; enabling AI installs the stellar CLI when missing. Not yet done: one real paid
+> request from the app against mainnet; a 402 on a `/tools/*` call (window expiring mid-request)
+> is not handled; macOS/Linux untested. The Status block below predates this.
+
 **Status:** SHIPPING — client Phases 1–4 built, validated end-to-end on Stellar testnet,
 released in v0.14.0-rc15 (see `AI_BILLING_PHASE4.md`). Proxy Phases 2–3 live on `img.hvym.link`
 with enforcement flags OFF. Remaining: Phase 0 (rate reconcile), Phase 5 UX gating (consent
