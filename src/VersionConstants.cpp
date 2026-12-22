@@ -42,6 +42,7 @@ VersionNumber header_to_version_number(const std::string& header) {
         m["INFPNT000034"] = VersionNumber(0, 33, 0); // ANIMATED_IMPORTS: SKELETAL gains playMode (AUTO / on-touch)
         m["INFPNT000035"] = VersionNumber(0, 34, 0); // VECTOR_ERASER/waypoint fix: marker→node linkage block (indices) so skins survive save/load
         m["INFPNT000036"] = VersionNumber(0, 35, 0); // WAYPOINT_BUTTON_TRANSFORM: per-waypoint nav-button buttonPos/buttonPosCustom/buttonScale
+        m["INFPNT000042"] = VersionNumber(0, 41, 0); // Waypoint "use as cover" flag (the picture a web export is listed with)
         m["INFPNT000041"] = VersionNumber(0, 40, 0); // EVENTS.md: a sound on an event
         m["INFPNT000040"] = VersionNumber(0, 39, 0); // EVENTS.md M3/M4: waypoint "go here when", particle start/stop rows, flip-book play/stop events
         m["INFPNT000039"] = VersionNumber(0, 38, 0); // EVENTS.md: rig "clip ended" rows become per clip

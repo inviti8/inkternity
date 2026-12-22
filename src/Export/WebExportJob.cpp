@@ -60,6 +60,14 @@ void work(Request rq) {
                                                                     : rq.configPath / "web-publish" / "sites" / name;
         change([](Snapshot& s) { s.status = "Building the site. This takes a minute or two..."; });
         if (const std::string err = export_site(rq, folder); !err.empty()) { finish(false, err); return; }
+        {
+            // The cover is rendered by the app before the job starts (the exporter
+            // has no canvas on screen). A site without one is still a good site.
+            std::error_code ec;
+            std::filesystem::remove(folder / "cover.jpg", ec);
+            if (!rq.coverFile.empty())
+                std::filesystem::copy_file(rq.coverFile, folder / "cover.jpg", std::filesystem::copy_options::overwrite_existing, ec);
+        }
 
         if (rq.kind == Kind::Folder) {
             change([&](Snapshot& s) { s.output = folder; });
@@ -78,8 +86,12 @@ void work(Request rq) {
                 SDL_OpenURL(url.c_str());
             };
             cb.progress = [](float p) { change([&](Snapshot& s) { s.progress = p; }); };
-            const WebPublish::Result res = WebPublish::publish(rq.configPath, folder, name, rq.title, cb);
-            change([&](Snapshot& s) { s.url = res.url; s.siteLive = res.siteLive; });
+            WebPublish::FeedListing feed;
+            feed.list = rq.listInFeed;
+            feed.description = rq.feedDescription;
+            feed.mature = rq.feedMature;
+            const WebPublish::Result res = WebPublish::publish(rq.configPath, folder, name, rq.title, cb, feed);
+            change([&](Snapshot& s) { s.url = res.url; s.siteLive = res.siteLive; s.listedInFeed = res.listedInFeed; });
             finish(res.ok, res.error);
         }
     } catch (const std::exception& e) {

@@ -62,6 +62,12 @@
 #include <modules/skparagraph/include/FontCollection.h>
 #include <modules/skparagraph/include/TextStyle.h>
 #include <include/core/SkFontStyle.h>
+#include <include/core/SkSurface.h>
+#include <include/core/SkCanvas.h>
+#include <include/core/SkPixmap.h>
+#include <include/core/SkStream.h>
+#include <include/core/SkData.h>
+#include <include/encode/SkJpegEncoder.h>
 #include <modules/skunicode/include/SkUnicode_icu.h>
 
 #include <modules/svg/include/SkSVGNode.h>
@@ -485,6 +491,83 @@ nlohmann::json web_export_memory_load(const std::filesystem::path& configPath) {
 }
 }
 
+namespace {
+// The cover of a web export (cover.jpg, the picture the Inkternity feed lists the
+// canvas with): the view of the waypoint ticked "Use as cover picture", else of
+// the first waypoint, else what is on screen now. Cropped from the centre to
+// 16:9 and drawn at 1200 x 675. False when nothing could be drawn or written.
+bool write_web_cover(MainProgram& main, const std::filesystem::path& out) {
+    if(!main.world) return false;
+    World& w = *main.world;
+    CoordSpaceHelper coords = w.drawData.cam.c;
+    float winW = w.drawData.cam.viewingArea.x(), winH = w.drawData.cam.viewingArea.y();
+    if(auto& nodes = w.wpGraph.get_nodes()) {
+        bool have = false;
+        for(auto& info : *nodes) {
+            const bool flagged = info.obj->is_cover();
+            if(have && !flagged) continue;
+            const auto ws = info.obj->get_window_size();
+            if(ws.x() < 1 || ws.y() < 1) continue;
+            coords = info.obj->get_coords();
+            winW = static_cast<float>(ws.x());
+            winH = static_cast<float>(ws.y());
+            have = true;
+            if(flagged) break;
+        }
+    }
+    if(winW < 1.f || winH < 1.f) return false;
+
+    constexpr int outW = 1200, outH = 675;
+    Vector2f camMin{0.f, 0.f}, camMax{winW, winH};
+    if(winW * outH > winH * outW) {          // wider than 16:9: trim the sides
+        const float cw = winH * outW / outH;
+        camMin.x() = (winW - cw) * 0.5f;
+        camMax.x() = camMin.x() + cw;
+    }
+    else {                                   // taller: trim top and bottom
+        const float ch = winW * outH / outW;
+        camMin.y() = (winH - ch) * 0.5f;
+        camMax.y() = camMin.y() + ch;
+    }
+
+    sk_sp<SkSurface> surface = SkSurfaces::Raster(SkImageInfo::Make(outW, outH, kRGBA_8888_SkColorType, kPremul_SkAlphaType));
+    if(!surface) return false;
+
+    // Same camera set-up as ButtonSelectTool::capture_skin_to_selected.
+    const WorldVec topLeft     = coords.from_space({camMin.x(), camMin.y()});
+    const WorldVec topRight    = coords.from_space({camMax.x(), camMin.y()});
+    const WorldVec bottomLeft  = coords.from_space({camMin.x(), camMax.y()});
+    const WorldVec bottomRight = coords.from_space({camMax.x(), camMax.y()});
+    const WorldVec camCenter = (topLeft + bottomRight) / WorldScalar(2);
+    const WorldScalar distX = (camCenter - (topLeft + bottomLeft) * WorldScalar(0.5)).norm();
+    const WorldScalar distY = (camCenter - (topLeft + topRight) * WorldScalar(0.5)).norm();
+    const WorldScalar inverseScale = (distX / WorldScalar(outW * 0.5) + distY / WorldScalar(outH * 0.5)) * WorldScalar(0.5);
+
+    DrawData dd = w.drawData;
+    dd.cam.set_based_on_properties(w, topLeft, inverseScale, coords.rotation);
+    dd.cam.set_viewing_area(Vector2f(static_cast<float>(outW), static_cast<float>(outH)));
+    dd.takingScreenshot = true;
+    dd.transparentBackground = false;
+    dd.refresh_draw_optimizing_values();
+    main.draw_world(surface->getCanvas(), main.world, dd);
+
+    SkPixmap pix;
+    if(!surface->peekPixels(&pix)) return false;
+    SkDynamicMemoryWStream stream;
+    SkJpegEncoder::Options opts;
+    opts.fQuality = 85;
+    if(!SkJpegEncoder::Encode(&stream, pix, opts)) return false;
+    const sk_sp<SkData> data = stream.detachAsData();
+    if(!data || data->size() == 0) return false;
+    std::error_code ec;
+    std::filesystem::create_directories(out.parent_path(), ec);
+    std::ofstream f(out, std::ios::binary | std::ios::trunc);
+    if(!f) return false;
+    f.write(reinterpret_cast<const char*>(data->data()), static_cast<std::streamsize>(data->size()));
+    return static_cast<bool>(f);
+}
+}
+
 void Toolbar::open_web_export_gui() {
     webExportGui.open = true;
     if(!WebExportJob::snapshot().running) {
@@ -493,6 +576,9 @@ void Toolbar::open_web_export_gui() {
         webExportGui.siteName = WebPublish::repo_name_from_title(main.world->name);
         webExportGui.landscape = false;
         webExportGui.iconFile.clear();
+        webExportGui.feed = false;
+        webExportGui.feedDescription.clear();
+        webExportGui.feedMature = false;
         const nlohmann::json all = web_export_memory_load(main.conf.configPath);
         const auto it = all.find(main.world->filePath.generic_string());
         if(!main.world->filePath.empty() && it != all.end() && it->is_object()) {
@@ -500,6 +586,9 @@ void Toolbar::open_web_export_gui() {
             webExportGui.siteName = it->value("siteName", webExportGui.siteName);
             webExportGui.landscape = it->value("landscape", false);
             webExportGui.iconFile = it->value("icon", std::string());
+            webExportGui.feed = it->value("feed", false);
+            webExportGui.feedDescription = it->value("feedDescription", std::string());
+            webExportGui.feedMature = it->value("feedMature", false);
         }
     }
     main.g.gui.set_to_layout();
@@ -514,16 +603,26 @@ void Toolbar::start_web_export(int kind, const std::filesystem::path& destinatio
     rq.title = webExportGui.title.empty() ? main.world->name : webExportGui.title;
     rq.siteName = WebPublish::repo_name_from_title(webExportGui.siteName.empty() ? rq.title : webExportGui.siteName);
     rq.landscape = webExportGui.landscape;
+    rq.listInFeed = webExportGui.feed && rq.kind == WebExportJob::Kind::Publish;
+    if(webExportGui.feedDescription.size() > 280) webExportGui.feedDescription.resize(280);
+    rq.feedDescription = webExportGui.feedDescription;
+    rq.feedMature = webExportGui.feedMature;
     {
         std::error_code ec;
         if(!webExportGui.iconFile.empty() && std::filesystem::exists(webExportGui.iconFile, ec)) rq.iconFile = webExportGui.iconFile;
         else if(AvatarStore::has_avatar(main.conf.configPath)) rq.iconFile = AvatarStore::master_path(main.conf.configPath);
         // Remember the choices for this canvas.
         nlohmann::json all = web_export_memory_load(main.conf.configPath);
-        all[main.world->filePath.generic_string()] = {{"title", rq.title}, {"siteName", rq.siteName}, {"landscape", rq.landscape}, {"icon", webExportGui.iconFile}};
+        all[main.world->filePath.generic_string()] = {{"title", rq.title}, {"siteName", rq.siteName}, {"landscape", rq.landscape}, {"icon", webExportGui.iconFile},
+            {"feed", webExportGui.feed}, {"feedDescription", webExportGui.feedDescription}, {"feedMature", webExportGui.feedMature}};
         std::filesystem::create_directories(web_export_memory_file(main.conf.configPath).parent_path(), ec);
         std::ofstream f(web_export_memory_file(main.conf.configPath), std::ios::trunc);
         if(f) f << all.dump(2);
+    }
+    if(rq.listInFeed) {
+        const std::filesystem::path cover = main.conf.configPath / "web-publish" / "cover.jpg";
+        if(write_web_cover(main, cover)) rq.coverFile = cover;
+        else Logger::get().log("INFO", "[web export] no cover picture could be drawn");
     }
     rq.configPath = main.conf.configPath;
     rq.selfExe = ProcessTests::self_exe_path();
@@ -576,6 +675,8 @@ void Toolbar::web_export_gui() {
                         .wide = true,
                         .onClick = [url = job.url] { SDL_SetClipboardText(url.c_str()); Logger::get().log("USERINFO", "Link copied."); }
                     });
+                    if(job.listedInFeed)
+                        text_label_light(gui, "Listed in the feed: it appears at https://feed.heavymeta.art within about an hour and a half. To take it off, untick the feed box and export again.");
                 }
                 else {
                     text_label(gui, job.kind == Kind::Zip ? "Zip written:" : "Site folder written:");
@@ -633,6 +734,18 @@ void Toolbar::web_export_gui() {
                 text_label_light(gui, "Puts the canvas online for free in your own GitHub account. Anyone with the link can view it. You need a GitHub account; the first time, your browser opens to sign in.");
                 input_text_field(gui, "web site name", "Site name", &webExportGui.siteName);
                 text_label_light(gui, "Address: https://<your account>.github.io/" + WebPublish::repo_name_from_title(webExportGui.siteName.empty() ? webExportGui.title : webExportGui.siteName) + "/");
+                // Opt-in listing at feed.heavymeta.art.
+                checkbox_boolean_field(gui, "web feed", "List in the Inkternity feed", &webExportGui.feed);
+                if(webExportGui.feed) {
+                    text_label_light(gui, "Shows this canvas at feed.heavymeta.art with a cover picture: the waypoint ticked \"Use as cover picture\", or the first waypoint. Untick and export again to take it off.");
+                    input_text_field(gui, "web feed description", "Description (optional)", &webExportGui.feedDescription);
+                    checkbox_boolean_field(gui, "web feed mature", "Contains nudity (the feed blurs the cover)", &webExportGui.feedMature);
+                    text_label_light(gui, "No pornography. Artistic nudity is fine, and must be marked here.");
+                    text_button(gui, "web feed policy", "Read the feed's content rules", {
+                        .wide = true,
+                        .onClick = [] { SDL_OpenURL("https://github.com/inviti8/feed.heavymeta.art/blob/main/POLICY.md"); }
+                    });
+                }
                 text_button(gui, "publish github", "Export to GitHub", {
                     .wide = true,
                     .onClick = [&] { start_web_export(static_cast<int>(WebExportJob::Kind::Publish), {}); }

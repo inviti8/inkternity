@@ -2,6 +2,8 @@
 
 #include <Helpers/Logger.hpp>
 #include <curl/curl.h>
+#include <nlohmann/json.hpp>
+#include <ctime>
 
 #include <algorithm>
 #include <chrono>
@@ -27,6 +29,7 @@ namespace {
 constexpr const char* GH_VERSION = "2.87.3";
 constexpr const char* MINGIT_VERSION = "2.49.0";
 constexpr const char* SITE_TOPIC = "inkternity-site";
+constexpr const char* FEED_TOPIC = "inkternity-feed";   // opt-in listing at feed.heavymeta.art
 
 void say(const Callbacks& cb, const std::string& s) {
     Logger::get().log("INFO", "[WebPublish] " + s);
@@ -371,7 +374,7 @@ Result check(const std::filesystem::path& configPath, const std::string& repoNam
 }
 
 Result publish(const std::filesystem::path& configPath, const std::filesystem::path& siteFolder,
-               const std::string& repoName, const std::string& title, const Callbacks& cb) {
+               const std::string& repoName, const std::string& title, const Callbacks& cb, const FeedListing& feed) {
     Result res;
     auto fail = [&](const std::string& why) { res.ok = false; res.error = why; say(cb, "Failed: " + why); return res; };
     std::error_code ec;
@@ -419,6 +422,32 @@ Result publish(const std::filesystem::path& configPath, const std::filesystem::p
         if (!c.ok()) return fail("GitHub would not create the repository: " + trimmed(c.out));
         const Run tp = run({t.gh.string(), "repo", "edit", res.repo, "--add-topic", SITE_TOPIC});
         if (!tp.ok()) return fail("Could not mark the new repository: " + trimmed(tp.out));
+    }
+
+    // Feed listing (feed.heavymeta.art; contract in docs/design/FEED-AGENT-BRIEF.md).
+    // feed.json rides in the upload; the topic that makes the feed look at the
+    // repository is set after the upload, so the feed never sees one without the other.
+    {
+        std::filesystem::remove(siteFolder / "feed.json", ec);
+        if (feed.list) {
+            char stamp[32] = {0};
+            const std::time_t now = std::time(nullptr);
+            std::tm utc{};
+#ifdef _WIN32
+            gmtime_s(&utc, &now);
+#else
+            gmtime_r(&now, &utc);
+#endif
+            std::strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%SZ", &utc);
+            nlohmann::json j{{"generator", "inkternity"}, {"version", 1}, {"repo", res.repo}, {"title", title},
+                             {"cover", "cover.jpg"}, {"mature", feed.mature}, {"published", stamp}};
+            if (!feed.description.empty()) j["description"] = feed.description;
+            std::ofstream f(siteFolder / "feed.json", std::ios::binary | std::ios::trunc);
+            if (f) f << j.dump(2);
+            if (!f) return fail("Could not write the feed listing file.");
+        } else {
+            std::filesystem::remove(siteFolder / "cover.jpg", ec);
+        }
     }
 
     // 4. Upload: the folder becomes the whole content of branch main, as one
@@ -474,6 +503,15 @@ Result publish(const std::filesystem::path& configPath, const std::filesystem::p
         return fail("The upload did not go through: " + why);
     }
     gitRun({"update-ref", "refs/heads/main", commit});      // keeps the sent files known for next time
+
+    // Feed topic, beside SITE_TOPIC (gh adds and removes single topics; it does not replace the list).
+    if (feed.list) {
+        const Run tp = run({t.gh.string(), "repo", "edit", res.repo, "--add-topic", FEED_TOPIC});
+        if (tp.ok()) res.listedInFeed = true;
+        else say(cb, "The canvas is uploaded, but it could not be listed in the feed: " + trimmed(tp.out));
+    } else {
+        run({t.gh.string(), "repo", "edit", res.repo, "--remove-topic", FEED_TOPIC});   // no-op when it is not there
+    }
 
     // 5. GitHub Pages: serve branch main as it is.
     if (gh_get(t, "repos/" + res.repo + "/pages", ".html_url").empty()) {

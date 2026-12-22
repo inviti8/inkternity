@@ -196,6 +196,8 @@ void WaypointGraph::load_file(cereal::PortableBinaryInputArchive& a, VersionNumb
             it->obj->load_button_transform_from_archive(a, version);
         if (version >= VersionNumber(0, 37, 0))
             it->obj->load_events_from_archive(a, version);
+        if (version >= VersionNumber(0, 41, 0))
+            it->obj->load_cover_from_archive(a, version);
         idsByIndex.push_back(it->obj.get_net_id());
     }
 

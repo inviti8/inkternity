@@ -21,7 +21,11 @@ struct Request {
     std::string title;                  // page title / home-screen name
     std::string siteName;               // Publish: repository name
     std::filesystem::path iconFile;     // picture for the home-screen icon; empty: the Inkternity icon
+    std::filesystem::path coverFile;    // cover picture, copied into the site as cover.jpg; empty: none
     bool landscape = false;             // phones held upright show the site turned to landscape
+    bool listInFeed = false;            // Publish: list at feed.heavymeta.art
+    std::string feedDescription;        // Publish, listed: optional description
+    bool feedMature = false;            // Publish, listed: contains nudity
     std::filesystem::path configPath;
     std::string selfExe;                // this program's executable
 };
@@ -37,6 +41,7 @@ struct Snapshot {
     std::string signInCode;   // set while GitHub waits for the artist to approve
     std::string url;          // Publish: the site's address
     bool siteLive = false;
+    bool listedInFeed = false;  // Publish: the canvas was listed in the feed
     std::filesystem::path output;  // Folder / Zip: what was written
     float progress = -1.f;    // upload progress 0..1, or -1
     uint64_t revision = 0;    // goes up whenever anything above changes

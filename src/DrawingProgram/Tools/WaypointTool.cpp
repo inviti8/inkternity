@@ -358,6 +358,22 @@ void WaypointTool::gui_toolbox(Toolbar&) {
                             Waypoint::publish_button_transform_update(wpRef);
                         }});
                 }
+                // The cover: the picture a web export is listed with. One per canvas,
+                // so ticking it here clears it everywhere else.
+                checkbox_boolean_field(gui, "is cover", "Use as cover picture",
+                    &wpRef->mutable_is_cover(),
+                    [this, wpRef] {
+                        if (wpRef->is_cover()) {
+                            auto& nodes = drawP.world.wpGraph.get_nodes();
+                            if (nodes)
+                                for (auto& info : *nodes) {
+                                    if (info.obj.get_net_id() == wpRef.get_net_id() || !info.obj->is_cover()) continue;
+                                    info.obj->set_is_cover(false);
+                                    Waypoint::publish_is_cover_update(info.obj);
+                                }
+                        }
+                        Waypoint::publish_is_cover_update(wpRef);
+                    });
                 // AUDIO.md §4 — per-waypoint audio cue block.
                 gui_audio_block(gui, drawP.world, wpRef);
             }

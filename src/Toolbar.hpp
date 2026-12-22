@@ -295,6 +295,10 @@ class Toolbar {
             bool landscape = false;
             // "" = the profile picture when there is one, else the Inkternity icon.
             std::string iconFile;
+            // Opt-in listing at feed.heavymeta.art (docs/design/FEED-AGENT-BRIEF.md).
+            bool feed = false;
+            std::string feedDescription;
+            bool feedMature = false;
             uint64_t seenRevision = 0;
         } webExportGui;
         void open_web_export_gui();

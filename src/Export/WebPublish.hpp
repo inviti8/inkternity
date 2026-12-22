@@ -47,6 +47,16 @@ struct Result {
     std::string repo;       // "account/name"
     std::string url;        // where the site is served
     bool siteLive = false;  // false: uploaded, but GitHub had not finished building it yet
+    bool listedInFeed = false;  // the feed topic was set on this publish
+};
+
+// Opt-in listing at feed.heavymeta.art (docs/design/FEED-AGENT-BRIEF.md).
+// `list` writes feed.json into the site and adds the "inkternity-feed" topic;
+// without it the topic is removed and feed.json / cover.jpg are left out.
+struct FeedListing {
+    bool list = false;
+    std::string description;   // optional, shown up to 280 characters
+    bool mature = false;       // contains nudity: the feed blurs the cover
 };
 
 // A name GitHub accepts for a repository, made from any title.
@@ -62,6 +72,7 @@ Result check(const std::filesystem::path& configPath, const std::string& repoNam
 // An existing repository is only written to if an earlier publish made it
 // (it carries the "inkternity-site" topic).
 Result publish(const std::filesystem::path& configPath, const std::filesystem::path& siteFolder,
-               const std::string& repoName, const std::string& title, const Callbacks& cb);
+               const std::string& repoName, const std::string& title, const Callbacks& cb,
+               const FeedListing& feed = {});
 
 }  // namespace WebPublish

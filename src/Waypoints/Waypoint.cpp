@@ -162,6 +162,11 @@ void Waypoint::save_file(cereal::PortableBinaryOutputArchive& a) const {
     // EVENTS.md — fire rows. Written from v0.37; the load path gates on >= 0.37.
     a(onArrive, onLeave);
     a(goHereOn);   // 0.39.0
+    a(isCover);    // 0.41.0
+}
+
+void Waypoint::load_cover_from_archive(cereal::PortableBinaryInputArchive& a, VersionNumber) {
+    a(isCover);
 }
 
 void Waypoint::load_events_from_archive(cereal::PortableBinaryInputArchive& a, VersionNumber version) {
@@ -223,7 +228,8 @@ enum class WaypointCommand : uint8_t {
     SET_AUDIO_LOOPS        = 7,
     SET_STOP_AUDIO         = 8,
     // WAYPOINT_BUTTON_TRANSFORM.md — nav-button pos/custom-flag/scale in one message.
-    SET_BUTTON_TRANSFORM   = 9
+    SET_BUTTON_TRANSFORM   = 9,
+    SET_IS_COVER           = 10
 };
 
 void Waypoint::publish_label_update(const NetObjTemporaryPtr<Waypoint>& o) {
@@ -279,6 +285,13 @@ void Waypoint::publish_button_transform_update(const NetObjTemporaryPtr<Waypoint
     o.send_update_to_all(RELIABLE_COMMAND_CHANNEL,
         [](const NetObjTemporaryPtr<Waypoint>& o, cereal::PortableBinaryOutputArchive& a) {
             a(WaypointCommand::SET_BUTTON_TRANSFORM, o->buttonPos, o->buttonPosCustom, o->buttonScale);
+        });
+}
+
+void Waypoint::publish_is_cover_update(const NetObjTemporaryPtr<Waypoint>& o) {
+    o.send_update_to_all(RELIABLE_COMMAND_CHANNEL,
+        [](const NetObjTemporaryPtr<Waypoint>& o, cereal::PortableBinaryOutputArchive& a) {
+            a(WaypointCommand::SET_IS_COVER, o->isCover);
         });
 }
 
@@ -343,6 +356,7 @@ void Waypoint::write_constructor_data(const NetObjTemporaryPtr<Waypoint>& o, cer
     // WAYPOINT_BUTTON_TRANSFORM.md — include nav-button placement in the snapshot.
     a(o->buttonPos, o->buttonPosCustom, o->buttonScale);
     a(o->onArrive, o->onLeave, o->goHereOn);   // EVENTS.md
+    a(o->isCover);
 }
 
 void Waypoint::register_class(World& w) {
@@ -370,6 +384,7 @@ void Waypoint::register_class(World& w) {
         a(o->stopAudio);
         a(o->buttonPos, o->buttonPosCustom, o->buttonScale);
         a(o->onArrive, o->onLeave, o->goHereOn);   // EVENTS.md
+        a(o->isCover);
         o->buttonScale = std::clamp(o->buttonScale, BUTTON_SCALE_MIN, BUTTON_SCALE_MAX);
         canvas_scale_up_check(*o, w, c);
     };
@@ -426,6 +441,9 @@ void Waypoint::register_class(World& w) {
             case WaypointCommand::SET_BUTTON_TRANSFORM:
                 a(o->buttonPos, o->buttonPosCustom, o->buttonScale);
                 o->buttonScale = std::clamp(o->buttonScale, BUTTON_SCALE_MIN, BUTTON_SCALE_MAX);
+                break;
+            case WaypointCommand::SET_IS_COVER:
+                a(o->isCover);
                 break;
         }
     };
@@ -516,6 +534,13 @@ void Waypoint::register_class(World& w) {
                 o.send_server_update_to_all_clients_except(c, RELIABLE_COMMAND_CHANNEL,
                     [](const NetObjTemporaryPtr<Waypoint>& o, cereal::PortableBinaryOutputArchive& a) {
                         a(WaypointCommand::SET_BUTTON_TRANSFORM, o->buttonPos, o->buttonPosCustom, o->buttonScale);
+                    });
+                break;
+            case WaypointCommand::SET_IS_COVER:
+                a(o->isCover);
+                o.send_server_update_to_all_clients_except(c, RELIABLE_COMMAND_CHANNEL,
+                    [](const NetObjTemporaryPtr<Waypoint>& o, cereal::PortableBinaryOutputArchive& a) {
+                        a(WaypointCommand::SET_IS_COVER, o->isCover);
                     });
                 break;
         }

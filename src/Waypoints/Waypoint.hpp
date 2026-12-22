@@ -75,6 +75,7 @@ class Waypoint {
         static void publish_stop_time_update(const NetworkingObjects::NetObjTemporaryPtr<Waypoint>& o);
         static void publish_skin_update(const NetworkingObjects::NetObjTemporaryPtr<Waypoint>& o);
         static void publish_button_transform_update(const NetworkingObjects::NetObjTemporaryPtr<Waypoint>& o);
+        static void publish_is_cover_update(const NetworkingObjects::NetObjTemporaryPtr<Waypoint>& o);
 
         const CoordSpaceHelper& get_coords() const { return coords; }
         const Vector<int32_t, 2>& get_window_size() const { return windowSize; }
@@ -240,6 +241,14 @@ class Waypoint {
         const std::vector<EventFireRow>& get_go_here_on() const    { return goHereOn; }
         void load_events_from_archive(cereal::PortableBinaryInputArchive& a, VersionNumber version);
 
+        // The cover: the view a web export is pictured with (cover.jpg, used by the
+        // Inkternity feed). At most one waypoint per canvas carries the flag; with
+        // none, the first waypoint is the cover. Saved from 0.41.0.
+        bool is_cover() const        { return isCover; }
+        void set_is_cover(bool v)    { isCover = v; }
+        bool& mutable_is_cover()     { return isCover; }
+        void load_cover_from_archive(cereal::PortableBinaryInputArchive& a, VersionNumber version);
+
         static void register_class(World& w);
 
     private:
@@ -266,4 +275,5 @@ class Waypoint {
         bool                        audioLoops = false;
         bool                        stopAudio  = false;
         std::vector<EventFireRow> onArrive, onLeave, goHereOn;
+        bool isCover = false;
 };
