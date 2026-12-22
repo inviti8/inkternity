@@ -1274,24 +1274,37 @@ void Toolbar::top_toolbar() {
 
                                     // Mesh reference (MESH_REFERENCE.md): sketch → untextured
                                     // orbitable 3D to draw over. Gated on the MESH endpoint.
+                                    // Four entries: three detail levels of bare geometry, and
+                                    // a coloured one (High detail + a baked texture).
                                     const bool meshBusy = AI::MeshFlow::is_busy();
                                     const bool meshReady = AI::WarmLease::state("mesh") == AI::WarmLease::State::WARM;
-                                    const char* meshLabel =
-                                        meshBusy  ? "AI 3D Reference (working\xE2\x80\xA6)" :
-                                        meshReady ? "AI 3D Reference (sketch)"
-                                                  : "AI 3D Reference (enable AI inference first)";
-                                    menu_popup_text_button("ai mesh reference", meshLabel, [&] {
-                                        if (AI::MeshFlow::is_busy()) {
-                                            Logger::get().log("USERINFO", "A 3D reference is already being built.");
-                                            return;
-                                        }
-                                        if (AI::WarmLease::state("mesh") != AI::WarmLease::State::WARM) {
-                                            Logger::get().log("USERINFO",
-                                                "Turn on AI inference (top bar) and wait for \"ready\" before building a reference.");
-                                            return;
-                                        }
-                                        AI::MeshFlow::begin_capture(main.world->drawProg);
-                                    });
+                                    struct MeshEntry { const char* id; const char* label; AI::MeshFlow::Mode mode; };
+                                    static const MeshEntry meshEntries[] = {
+                                        {"ai mesh reference",        "AI 3D Reference (standard, ~6 s)",  AI::MeshFlow::Mode::Standard},
+                                        {"ai mesh reference high",   "AI 3D Reference (high, ~15 s)",     AI::MeshFlow::Mode::High},
+                                        {"ai mesh reference ultra",  "AI 3D Reference (ultra, ~1 min)",   AI::MeshFlow::Mode::Ultra},
+                                        {"ai mesh reference colour", "AI 3D Reference (colour, ~1 min)",  AI::MeshFlow::Mode::Colour},
+                                    };
+                                    if (meshBusy || !meshReady) {
+                                        text_label_light(gui, meshBusy
+                                            ? "3D Reference: working\xE2\x80\xA6"
+                                            : "3D Reference: enable AI inference first");
+                                    }
+                                    for (const MeshEntry& e : meshEntries) {
+                                        const AI::MeshFlow::Mode mode = e.mode;
+                                        menu_popup_text_button(e.id, e.label, [this, mode] {
+                                            if (AI::MeshFlow::is_busy()) {
+                                                Logger::get().log("USERINFO", "A 3D reference is already being built.");
+                                                return;
+                                            }
+                                            if (AI::WarmLease::state("mesh") != AI::WarmLease::State::WARM) {
+                                                Logger::get().log("USERINFO",
+                                                    "Turn on AI inference (top bar) and wait for \"ready\" before building a reference.");
+                                                return;
+                                            }
+                                            AI::MeshFlow::begin_capture(main.world->drawProg, mode);
+                                        });
+                                    }
                                 });
 
                                 // Network ›  — session sharing. Connect stays reachable

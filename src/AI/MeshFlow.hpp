@@ -25,9 +25,15 @@ namespace AI {
 
 class MeshFlow {
 public:
+    // What to ask the service for (hvym-img-tools mesh 0.5.0, docs/tools/mesh.md
+    // section 3b). The three detail levels return bare geometry, shown as gray
+    // clay. Colour is High detail plus a baked base-colour texture; it is meant
+    // for coloured, rendered drawings (line art comes back black or mottled).
+    enum class Mode { Standard, High, Ultra, Colour };
+
     // Menu action: activate the square-capture tool so the artist frames the
     // sketch; the captured region is sent to /tools/mesh on commit.
-    static void begin_capture(DrawingProgram& drawP);
+    static void begin_capture(DrawingProgram& drawP, Mode mode = Mode::Standard);
 
     // Poll the in-flight request; called every frame from DrawingProgram::update.
     static void tick(DrawingProgram& drawP);
@@ -40,7 +46,7 @@ private:
     // Encoded PNG → POST. `region` is the captured world square, remembered so the
     // reference can be placed where the artist sketched it (MESH_REFERENCE.md §5).
     static void start(DrawingProgram& drawP, std::vector<uint8_t> png,
-                      const SquareCanvasCaptureTool::CaptureRegion& region);
+                      const SquareCanvasCaptureTool::CaptureRegion& region, Mode mode);
 };
 
 }  // namespace AI

@@ -32,12 +32,30 @@ std::shared_ptr<ToolClient::Request> gPending;
 // where the artist sketched it (MESH_REFERENCE.md §5).
 SquareCanvasCaptureTool::CaptureRegion gPendingRegion;
 
-// The decimation target (absolute face count) and seed. 20k keeps ~99.5% of the
-// silhouette at ~0.3 MB (mesh.md §3); seed 0 is fixed so a repeat sketch hits the
-// content-addressed cache. Not exposed in the UI yet — sensible defaults for the
-// MVP; a reroll control comes with the library (MESH_REFERENCE.md §8.5).
-constexpr int kTargetFaces = 20000;
+// Seed 0 is fixed so a repeat sketch hits the content-addressed cache. The face
+// count is NOT sent: since mesh 0.5.0 it follows `detail` (20k / 100k / 200k), and
+// an explicit target_faces would cut a high-detail mesh back down.
 constexpr int kSeed = 0;
+
+// Atlas size for the Colour mode. Measured on the service with High detail:
+// 38-53 s and about 7.5 MB. (Ultra + texture took 177 s, so it is not offered.)
+constexpr int kColourTextureSize = 2048;
+
+struct ModeSpec {
+    const char* detail;      // the service's `detail` value
+    int         captureSide; // square capture size in px
+    const char* warmTime;    // for the "building" message
+};
+ModeSpec spec_for(MeshFlow::Mode m) {
+    switch (m) {
+        // High and Ultra generate at 1024 / 1536, so a 512 px capture would be
+        // thin input for them; 1024 px stays well under the proxy's 8 MB limit.
+        case MeshFlow::Mode::High:   return {"high",     1024, "about 15 s"};
+        case MeshFlow::Mode::Ultra:  return {"ultra",    1024, "up to a minute"};
+        case MeshFlow::Mode::Colour: return {"high",     1024, "about a minute"};
+        default:                     return {"standard",  512, "about 6 s"};
+    }
+}
 
 // Verbose trace to stdout (thread-safe, never throws — unlike Logger::log which
 // runs a UI callback and requires a registered category). Prefixed so it's easy to
@@ -54,7 +72,7 @@ int gWaitTicks = 0;
 
 bool MeshFlow::is_busy() { return gPending != nullptr; }
 
-void MeshFlow::begin_capture(DrawingProgram& drawP) {
+void MeshFlow::begin_capture(DrawingProgram& drawP, Mode mode) {
     trace("begin_capture: entered");
     if (is_busy()) {
         trace("begin_capture: already busy, ignoring");
@@ -65,13 +83,20 @@ void MeshFlow::begin_capture(DrawingProgram& drawP) {
                                                  : DrawingProgramToolType::MYPAINTBRUSH;
     // The DrawingProgram outlives the tool (owned by World), so capturing it by
     // reference for the capture callback is safe.
-    auto onCapture = [&drawP](sk_sp<SkImage> image,
+    auto onCapture = [&drawP, mode](sk_sp<SkImage> image,
                               const SquareCanvasCaptureTool::CaptureRegion& region) {
         trace("onCapture: fired (image " + std::string(image ? "present" : "null") + ")");
         if (!capture_has_content(image)) {
             trace("onCapture: capture has no content (empty region) — aborting");
             Logger::get().log("USERINFO",
                 "3D reference: that area is empty — frame a sketch and try again.");
+            return;
+        }
+        if (mode == Mode::Colour && !capture_is_coloured(image)) {
+            trace("onCapture: capture has almost no colour — refusing the colour mode");
+            Logger::get().log("USERINFO",
+                "3D reference (colour) needs a coloured drawing: line art comes back "
+                "black or blotchy. Use one of the other 3D Reference entries for this sketch.");
             return;
         }
         auto png = encode_capture_png(image);
@@ -81,13 +106,13 @@ void MeshFlow::begin_capture(DrawingProgram& drawP) {
             return;
         }
         trace("onCapture: PNG encoded, " + std::to_string(png->size()) + " bytes → start()");
-        start(drawP, std::move(*png), region);
+        start(drawP, std::move(*png), region, mode);
     };
     // Opaque WYSIWYG capture (transparentBackground=false): the service mattes an
     // opaque sketch-on-paper image; a transparent capture of bare strokes broke the
     // matte for reangle (MESH_REFERENCE.md §4). center-out drag for nicer framing.
     auto tool = std::make_unique<SquareCanvasCaptureTool>(
-        drawP, /*targetSize=*/512, previousToolType, std::move(onCapture),
+        drawP, /*targetSize=*/spec_for(mode).captureSide, previousToolType, std::move(onCapture),
         /*transparentBackground=*/false, /*centerOut=*/true);
     drawP.switch_to_tool_ptr(std::move(tool));
     trace("begin_capture: capture tool activated, waiting for the drag");
@@ -96,7 +121,7 @@ void MeshFlow::begin_capture(DrawingProgram& drawP) {
 }
 
 void MeshFlow::start(DrawingProgram& drawP, std::vector<uint8_t> png,
-                     const SquareCanvasCaptureTool::CaptureRegion& region) {
+                     const SquareCanvasCaptureTool::CaptureRegion& region, Mode mode) {
     // Settings → Debug field wins; a blank field falls back to the env var, then
     // (for the endpoint) the built-in default. Shared with reangle + the warm toggle.
     trace("start: entered, png " + std::to_string(png.size()) + " bytes");
@@ -116,23 +141,39 @@ void MeshFlow::start(DrawingProgram& drawP, std::vector<uint8_t> png,
     image.mimeType = "image/png";
     image.bytes = std::move(png);
 
-    ToolClient::Field faces;
-    faces.name = "target_faces";
-    faces.textValue = std::to_string(kTargetFaces);
+    const ModeSpec spec = spec_for(mode);
+    ToolClient::Field detail;
+    detail.name = "detail";
+    detail.textValue = spec.detail;
 
     ToolClient::Field seed;
     seed.name = "seed";
     seed.textValue = std::to_string(kSeed);
 
+    std::vector<ToolClient::Field> fields;
+    fields.push_back(std::move(image));
+    fields.push_back(std::move(detail));
+    fields.push_back(std::move(seed));
+    if (mode == Mode::Colour) {
+        ToolClient::Field texture;
+        texture.name = "texture";
+        texture.textValue = "color";
+        ToolClient::Field texSize;
+        texSize.name = "texture_size";
+        texSize.textValue = std::to_string(kColourTextureSize);
+        fields.push_back(std::move(texture));
+        fields.push_back(std::move(texSize));
+    }
+
     gPendingRegion = region;
-    trace("start: POST " + endpoint + "/tools/mesh (target_faces=" +
-          std::to_string(kTargetFaces) + ", seed=" + std::to_string(kSeed) + ")");
+    trace("start: POST " + endpoint + "/tools/mesh (detail=" + spec.detail +
+          (mode == Mode::Colour ? ", texture=color" : "") +
+          ", seed=" + std::to_string(kSeed) + ")");
     // Mesh gets a long transfer budget: a cold start measured ~547 s and the
     // service's own budget is 840 s, so the client must stay above both (>=900 s)
     // for a stuck job to surface as the service's JSON error, not a client timeout
     // (MESH_API.md §3). The warm-both toggle normally keeps this fast.
-    gPending = ToolClient::request(endpoint, key, "mesh",
-                                   {std::move(image), std::move(faces), std::move(seed)},
+    gPending = ToolClient::request(endpoint, key, "mesh", std::move(fields),
                                    /*timeoutSeconds=*/900);
     // request() can fail synchronously (bad config) — surface that now rather than
     // leaving a dead handle for tick() to report.
@@ -149,7 +190,8 @@ void MeshFlow::start(DrawingProgram& drawP, std::vector<uint8_t> png,
     // ~547 s, ~98% of it waiting for GPU capacity (MESH_API.md §3). With AI
     // inference toggled on, the mesh endpoint is kept warm, so this is normally fast.
     Logger::get().log("USERINFO",
-        "Building a 3D reference — a warm worker takes ~5 s; a cold start can take several minutes.");
+        std::string("Building a 3D reference \xE2\x80\x94 ") + spec.warmTime +
+        " once AI is ready; a cold start can take several minutes.");
 }
 
 void MeshFlow::tick(DrawingProgram& drawP) {
