@@ -1121,7 +1121,7 @@ void Toolbar::top_toolbar() {
                             });
                             // The wallet that pays for AI: balance at a glance,
                             // click for the address, QR code and funding steps.
-                            if (main.devKeys.is_loaded()) {
+                            if (main.conf.advancedEnabled && main.devKeys.is_loaded()) {
                                 const std::string usdc = aiWallet.usdc_label();
                                 text_button(gui, "ai wallet button", usdc.empty() ? std::string("Wallet") : usdc, {
                                     .drawType = SelectableButton::DrawType::TRANSPARENT_ALL,
@@ -1960,7 +1960,16 @@ void Toolbar::on_ai_inference_toggle() {
     std::string key, endpoint;
     if (!AI::ReangleFlow::resolve_config(main.conf, key, endpoint)) {
         Logger::get().log("USERINFO",
-            "AI tools need this app's wallet key, which isn't available.");
+            "AI tools need this app's identity key, which isn't available.");
+        return;
+    }
+    if (!main.conf.advancedEnabled) {
+        // No crypto wording for an artist who has not opted in. Until paying
+        // with the HEAVYMETA app exists (AI_BILLING_PACKS.md), the only way to
+        // pay is the app's own wallet, which lives behind Advanced: the card
+        // says so and offers nothing else.
+        aiConsentPopoverOpen = true;
+        gui.set_to_layout();
         return;
     }
     if (!aiPaymentConsented) {
@@ -2022,7 +2031,7 @@ void Toolbar::ai_frame_update() {
 
     // Keep the balance on the wallet button current: once on entry, then
     // every minute while AI is on and spending (checked on layout passes).
-    if (main.devKeys.is_loaded() && !aiWallet.fund_popup_open()) {
+    if (main.conf.advancedEnabled && main.devKeys.is_loaded() && !aiWallet.fund_popup_open()) {
         const auto now = std::chrono::steady_clock::now();
         const auto every = WL::any_enabled() ? std::chrono::seconds(60) : std::chrono::minutes(10);
         if (now - aiBalanceCheckedAt > every) {
@@ -2082,6 +2091,22 @@ void Toolbar::ai_consent_popover(Element* triggerTile) {
                 .floating = {.offset = {.x = 0, .y = static_cast<float>(io.theme->padding1)}, .zIndex = gui.get_z_index(), .attachPoints = {.element = CLAY_ATTACH_POINT_LEFT_TOP, .parent = CLAY_ATTACH_POINT_LEFT_BOTTOM}, .attachTo = CLAY_ATTACH_TO_PARENT}
             }) {
                 using namespace GUIStuff::ElementHelpers;
+                if (!main.conf.advancedEnabled) {
+                    text_label_centered(gui, "AI tools");
+                    text_label(gui,
+                        "AI tools are paid by the minute. An easy way to pay with the "
+                        "HEAVYMETA app is coming soon.");
+                    text_label_light(gui,
+                        "There is a way to pay today for advanced users: switch on "
+                        "Advanced in the settings on the start screen.");
+                    text_button(gui, "ai consent close", "Close", TextButtonOptions{
+                        .wide = true,
+                        .onClick = [this, &gui] {
+                            aiConsentPopoverOpen = false;
+                            gui.set_to_layout();
+                        }
+                    });
+                } else {
                 text_label_centered(gui, "Enable AI generation?");
                 text_label(gui,
                     "AI tools run on a GPU you pay for from your wallet \xE2\x80\x94 about "
@@ -2119,6 +2144,7 @@ void Toolbar::ai_consent_popover(Element* triggerTile) {
                         gui.set_to_layout();
                     }
                 });
+                }  // advancedEnabled
             }
         }, LayoutElement::Callbacks{
             .onClick = [this, triggerTile](LayoutElement* l, const InputManager::MouseButtonCallbackArgs& button) {

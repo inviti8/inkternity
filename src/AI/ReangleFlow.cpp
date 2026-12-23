@@ -94,7 +94,7 @@ void ReangleFlow::start(DrawingProgram& drawP, std::vector<uint8_t> png,
     std::string key, endpoint;
     if (!ReangleFlow::resolve_config(drawP.world.main.conf, key, endpoint)) {
         Logger::get().log("USERINFO",
-            "AI tools need this app's wallet key, which isn't available.");
+            "AI tools need this app's identity key, which isn't available.");
         return;
     }
     gPendingRegion = region;

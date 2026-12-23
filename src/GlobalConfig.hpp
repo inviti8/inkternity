@@ -68,6 +68,14 @@ class GlobalConfig {
         // behavior with no on-chain side effects.
         bool verifiablePublishingEnabled = false;
 
+        // The one switch for everything crypto: the wallet, verifiable
+        // publishing, key export/restore, and paying for AI tools from this
+        // app's own wallet. Off by default ([[feedback-crypto-averse-users]]):
+        // with it off, no wallet / XLM / USDC wording appears anywhere. An
+        // install that had verifiable publishing on before this setting
+        // existed gets it switched on at load.
+        bool advancedEnabled = false;
+
         // docs/design/C2PA.md §10/Q3 — which Stellar network the
         // C2PA submitter targets. Defaults to mainnet (where the
         // hvym-cert-registry was deployed 2026-05-21). The

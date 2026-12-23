@@ -129,7 +129,7 @@ void MeshFlow::start(DrawingProgram& drawP, std::vector<uint8_t> png,
     if (!ReangleFlow::resolve_config(drawP.world.main.conf, key, endpoint)) {
         trace("start: NOT CONFIGURED — no wallet identity (endpoint='" + endpoint + "')");
         Logger::get().log("USERINFO",
-            "AI tools need this app's wallet key, which isn't available.");
+            "AI tools need this app's identity key, which isn't available.");
         return;
     }
     // NEVER log the key value — only that it is present and its length (security).

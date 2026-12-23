@@ -44,6 +44,7 @@ nlohmann::json GlobalConfig::get_config_json(const InputManager& input) const {
     toRet["useNativeFilePicker"] = useNativeFilePicker;
     toRet["animateWhileDrawing"] = animateWhileDrawing;
     toRet["verifiablePublishingEnabled"] = verifiablePublishingEnabled;
+    toRet["advancedEnabled"] = advancedEnabled;
     toRet["stellarNetwork"] = stellarNetwork;
     toRet["themeInUse"] = themeCurrentlyLoaded;
     toRet["defaultCanvasBackgroundColor"] = defaultCanvasBackgroundColor;
@@ -119,6 +120,8 @@ void GlobalConfig::set_config_json(InputManager& input, const nlohmann::json& j,
     try{j.at("useNativeFilePicker").get_to(useNativeFilePicker);} catch(...) {}
     try{j.at("animateWhileDrawing").get_to(animateWhileDrawing);} catch(...) {}
     try{j.at("verifiablePublishingEnabled").get_to(verifiablePublishingEnabled);} catch(...) {}
+    if(j.contains("advancedEnabled")) { try{j.at("advancedEnabled").get_to(advancedEnabled);} catch(...) {} }
+    else advancedEnabled = verifiablePublishingEnabled;   // keep what an existing install already used
     // Network toggle hidden for release — force mainnet unless env override.
     // Still deserialize so we don't lose the field on round-trip save.
     try{j.at("stellarNetwork").get_to(stellarNetwork);} catch(...) {}

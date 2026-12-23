@@ -405,6 +405,14 @@ void FileSelectScreen::settings_view() {
             .layoutDirection = CLAY_TOP_TO_BOTTOM
         }
     }) {
+        // One switch for everything crypto. Off: no wallet, no verifiable
+        // publishing, no key export/restore, and no such wording anywhere.
+        checkbox_boolean_field(gui, "advanced enable", "Advanced", &main.conf.advancedEnabled);
+        text_label_light(gui,
+            "Shows this app's wallet, verifiable publishing, key backup, and "
+            "paying for AI tools from the app's own wallet. Most artists can "
+            "leave this off.");
+
         text_button(gui, "toggle app key section",
             appKeyOpen ? "[-] Inkternity App Key" : "[+] Inkternity App Key", {
             .wide = true,
@@ -432,6 +440,8 @@ void FileSelectScreen::settings_view() {
                 // DISTRIBUTION-PHASE1.md §3.3 — on-demand crypto surface.
                 // Per [[feedback-crypto-averse-users]] these stay collapsed by
                 // default; toggling either button expands its inline section.
+                // Shown only with Advanced on.
+                if (main.conf.advancedEnabled) {
                 text_button(gui, "toggle export app key",
                     exportKeyOpen ? "Hide secret" : "Export App Key", {
                     .wide = true,
@@ -463,6 +473,7 @@ void FileSelectScreen::settings_view() {
                     }
                 });
                 if (restoreKeyOpen) restore_app_key_section();
+                }  // advancedEnabled
             } else {
                 text_label(gui, "Not configured. Set up via your Heavymeta Portal settings.");
             }
@@ -475,9 +486,11 @@ void FileSelectScreen::settings_view() {
         // "Stellar" deliberately doesn't appear in the toggle copy.
         // The wallet has its own section: AI tools use it too, so it must not
         // depend on verifiable publishing being switched on.
-        c2paWalletPanel.render(main);
-
-        verifiable_publishing_section();
+        // Both are crypto surfaces: shown only with Advanced on.
+        if (main.conf.advancedEnabled) {
+            c2paWalletPanel.render(main);
+            verifiable_publishing_section();
+        }
 
         // DISTRIBUTION-PHASE1.md §4.3 — auto-hosting status.
         //
