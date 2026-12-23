@@ -395,6 +395,15 @@ void init_logs(MainStruct& mS) {
     mS.configPath = std::filesystem::path(configPathSDL);
     SDL_free(configPathSDL);
 #endif
+    // Testing aid: run as a separate, throwaway install (its own identity,
+    // settings and logs) without touching the real one. Deleting the folder is
+    // a clean reinstall.
+    if (const char* over = std::getenv("INKTERNITY_CONFIG_DIR"); over && *over) {
+        std::error_code ec;
+        const std::filesystem::path p(std::u8string_view(reinterpret_cast<const char8_t*>(over)));
+        std::filesystem::create_directories(p, ec);
+        if (!ec) mS.configPath = p;
+    }
     mS.logFile = std::ofstream(mS.configPath / "log.txt");
     Logger::get().add_log("FATAL", [&, mS = &mS](const std::string& text) {
         mS->logFile << "[FATAL] " << text << std::endl;
