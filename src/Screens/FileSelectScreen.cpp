@@ -694,6 +694,23 @@ void FileSelectScreen::phone_backup_section() {
             p.pendingPub.clear();
         };
 
+        // The code as the app will read it (uppercase, O/I/L forgiven, grouped
+        // in fours), so a slip shows before anything is made from it.
+        auto code_echo = [&] {
+            const std::string n = AppKeyBackup::normalise_code(pb.code);
+            if (n.empty()) return;
+            std::string shown;
+            for (size_t k = 0; k < n.size(); ++k) {
+                if (k && k % 4 == 0) shown += '-';
+                shown += n[k];
+            }
+            std::string note;
+            if (n.size() < 12) note = "  (" + std::to_string(12 - n.size()) + " more to type)";
+            else if (!AppKeyBackup::code_is_well_formed(pb.code)) note = "  (this does not look like a code from the phone)";
+            else note = "  (check it matches the phone)";
+            text_label(gui, "Code: " + shown + note);
+        };
+
         if (!main.devKeys.is_loaded()) {
             text_label(gui, "This app's identity is not available, so there is nothing to back up.");
             return;
@@ -721,6 +738,7 @@ void FileSelectScreen::phone_backup_section() {
                     "1. On your phone, open the HEAVYMETA app. In Settings, under \"Apps backed up here\", choose \"Back up an app\". It shows a code.\n"
                     "2. Type that code here.");
                 input_text_field(gui, "phone backup code", "Code from the phone (XXXX-XXXX-XXXX)", &pb.code);
+                code_echo();
                 text_button(gui, "phone backup make", "Show the picture to scan", {
                     .wide = true,
                     .onClick = [this] {
@@ -744,6 +762,13 @@ void FileSelectScreen::phone_backup_section() {
                 text_label(gui,
                     "3. Scan this with the HEAVYMETA app. It is locked with the code "
                     "on your phone, so it is safe for it to be on this screen.");
+                // Above the picture: it is tall, and buttons under it can be off screen.
+                text_button(gui, "phone backup retype", "Start over with a different code", {
+                    .wide = true, .onClick = [reset] { reset(1); }
+                });
+                text_button(gui, "phone backup done top", "Done", {
+                    .wide = true, .onClick = [reset] { reset(0); }
+                });
                 const float side = static_cast<float>(pb.qr->width());
                 CLAY_AUTO_ID({
                     .layout = { .sizing = { .width = CLAY_SIZING_FIXED(side), .height = CLAY_SIZING_FIXED(side) } },
@@ -755,9 +780,10 @@ void FileSelectScreen::phone_backup_section() {
                 text_label_light(gui, "The phone shows what it scanned. Tap \"Keep a copy\" there, then close this.");
             }
             if (!pb.message.empty()) text_label(gui, pb.message.c_str());
-            text_button(gui, "phone backup done", pb.qr ? "Done" : "Cancel", {
-                .wide = true, .onClick = [reset] { reset(0); }
-            });
+            if (!pb.qr)
+                text_button(gui, "phone backup done", "Cancel", {
+                    .wide = true, .onClick = [reset] { reset(0); }
+                });
             return;
         }
 
@@ -779,6 +805,7 @@ void FileSelectScreen::phone_backup_section() {
                 }
             });
             input_text_field(gui, "phone restore code", "Code from the phone (XXXX-XXXX-XXXX)", &pb.code);
+            code_echo();
             text_button(gui, "phone restore open", "Open the backup", {
                 .wide = true,
                 .onClick = [this] {
