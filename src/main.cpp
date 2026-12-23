@@ -7,6 +7,7 @@
 #include "AI/RequestSigner.hpp"
 #include "AI/WarmPay.hpp"
 #include "AI/X402SelfTest.hpp"
+#include "AppKeyBackup.hpp"
 #include "C2PA/SharedStellarCli.hpp"
 #include "DevKeys.hpp"
 #include "Screens/FileSelectScreen.hpp"
@@ -836,6 +837,22 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
             bool ok = false;
             const std::string report = AI::x402_selftest(endpoint, apiKey, ctx, ok);
             f << report << "\n--- log ---\n" << s_log;
+            f.close();
+            return ok ? SDL_APP_SUCCESS : SDL_APP_FAILURE;
+        }
+    }
+
+    // App key backup codec against the known-answer vector shared with the
+    // HEAVYMETA app (../heavymeta/docs/APP-KEY-BACKUP.md). Headless, no network.
+    //   --appkey-selftest <output-file>
+    {
+        for (int i = 1; i + 1 < argc; ++i) {
+            if (std::string_view(argv[i]) != "--appkey-selftest") continue;
+            const std::filesystem::path outFile(std::u8string_view(reinterpret_cast<char8_t*>(argv[i + 1])));
+            std::string report;
+            const bool ok = AppKeyBackup::self_test(report);
+            std::ofstream f(outFile, std::ios::binary | std::ios::trunc);
+            f << report << (ok ? "PASS: all\n" : "FAIL: see above\n");
             f.close();
             return ok ? SDL_APP_SUCCESS : SDL_APP_FAILURE;
         }
