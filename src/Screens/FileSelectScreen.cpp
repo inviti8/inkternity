@@ -718,7 +718,7 @@ void FileSelectScreen::phone_backup_section() {
         if (pb.mode == 1) {
             if (!pb.qr) {
                 text_label(gui,
-                    "1. On your phone, open the HEAVYMETA app and choose \"Back up an app\". It shows a code.\n"
+                    "1. On your phone, open the HEAVYMETA app. In Settings, under \"Apps backed up here\", choose \"Back up an app\". It shows a code.\n"
                     "2. Type that code here.");
                 input_text_field(gui, "phone backup code", "Code from the phone (XXXX-XXXX-XXXX)", &pb.code);
                 text_button(gui, "phone backup make", "Show the picture to scan", {
@@ -733,7 +733,10 @@ void FileSelectScreen::phone_backup_section() {
                         const std::string qrText = AppKeyBackup::seal_backup(pl, p.code, err);
                         pl.secret.clear();
                         if (qrText.empty()) { p.message = err; return; }
-                        p.qr = C2PA::render_qr_image(qrText, 440);
+                        // The backup is a dense code (about 97 modules). If phones
+                        // struggle to scan it, raise this: it sets the pixels per module.
+                        constexpr int kBackupQrPx = 440;
+                        p.qr = C2PA::render_qr_image(qrText, kBackupQrPx);
                         p.message = p.qr ? std::string() : std::string("Could not draw the picture to scan.");
                     }
                 });
@@ -749,7 +752,7 @@ void FileSelectScreen::phone_backup_section() {
                     gui.element<MemoryImageDisplay>("phone backup qr",
                         MemoryImageDisplay::Data{ .img = pb.qr, .radius = 0.0f });
                 }
-                text_label_light(gui, "The phone says when it has the backup. Then you can close this.");
+                text_label_light(gui, "The phone shows what it scanned. Tap \"Keep a copy\" there, then close this.");
             }
             if (!pb.message.empty()) text_label(gui, pb.message.c_str());
             text_button(gui, "phone backup done", pb.qr ? "Done" : "Cancel", {

@@ -115,7 +115,12 @@ std::string normalise_code(const std::string& typed) {
     std::string out;
     for (char c : typed) {
         if (c == '-' || std::isspace(static_cast<unsigned char>(c))) continue;
-        out.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
+        char u = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        // The phone never shows I, L or O (Crockford base32), so these can only
+        // be misreadings of 1 and 0. Forgive them.
+        if (u == 'I' || u == 'L') u = '1';
+        else if (u == 'O') u = '0';
+        out.push_back(u);
     }
     return out;
 }
@@ -297,7 +302,7 @@ bool self_test(std::string& report) {
     for (int i = 0; i < 16; ++i) salt[i] = static_cast<uint8_t>(i);
     for (int i = 0; i < 12; ++i) nonce[i] = static_cast<uint8_t>(0xa0 + i);
 
-    check("code normalises", normalise_code("7k3m-9qxt 2hvb") == "7K3M9QXT2HVB" && code_is_well_formed(codeShown) && !code_is_well_formed("7K3M-9QXT-2HV"));
+    check("code normalises", normalise_code("7k3m-9qxt 2hvb") == "7K3M9QXT2HVB" && normalise_code("oIl0") == "0110" && code_is_well_formed(codeShown) && !code_is_well_formed("7K3M-9QXT-2HV"));
     uint8_t key[32] = {0};
     const bool derived = derive_key("7K3M9QXT2HVB", salt, 19456, 2, 1, key);
     check("argon2id key matches the vector", derived && to_hex(key, 32) == keyHex, derived ? to_hex(key, 32) : "derive failed");
