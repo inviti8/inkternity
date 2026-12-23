@@ -144,6 +144,11 @@ class Toolbar {
         // a pending payment-tool install, reacts to "out of funds", and draws
         // the Fund popup.
         void ai_frame_update();
+        // Prepaid value (docs/design/AI_BILLING_PACKS.md): the default way to
+        // pay for AI tools, used when Advanced is off. No wallet wording.
+        void enable_ai_value(const std::string& endpoint, const std::string& apiKey);
+        void open_add_value_popup();
+        void add_value_popup();
         // Pulls the master avatar PNG off disk into avatarImage_. Called
         // lazily on first render and after every save (B.M3 capture
         // callback). No-op when no avatar file exists.
@@ -283,6 +288,15 @@ class Toolbar {
         std::chrono::steady_clock::time_point aiBalanceCheckedAt{};
         // Enabling AI is waiting on the one-time stellar CLI download.
         bool aiAwaitingCli = false;
+        bool aiValueConsented = false;       // first-use confirmation for spending value
+        bool aiEnableAfterValue = false;     // switch AI on once a payment lands
+        bool aiLowValueWarned = false;
+        bool addValueOpen = false;
+        int  addValuePick = -1;              // index into the order's amounts
+        sk_sp<SkImage> addValueQr;
+        std::string addValueQrFor;           // the pay_uri the QR was drawn from
+        std::string addValueDone;            // "Added..." line after a payment
+        std::chrono::steady_clock::time_point addValuePolledAt{}, packsBalanceAt{};
         std::string aiPendingEndpoint, aiPendingKey;
 
         // File > Events… (docs/design/EVENTS.md 8).

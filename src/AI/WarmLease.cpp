@@ -63,6 +63,18 @@ std::atomic<int>  gWindowsBought{0};
 std::atomic<bool> gIdleStop{false};
 std::atomic<bool> gIdleStoppedNotice{false};
 
+// Prepaid value (AI_BILLING_PACKS.md). With no own-wallet payment set up, a 402
+// that offers packs means "this install has no value left": gNeedsValue tells
+// the GUI to offer "Add value". Value is spent by the server while a lease is
+// held, so idleness is timed here: gLastUseS is the last switch-on or tool
+// request, in steady-clock seconds.
+std::atomic<bool> gNeedsValue{false};
+std::atomic<long long> gLastUseS{0};
+constexpr long long kValueIdleStopS = 15 * 60;
+long long steady_s() {
+    return std::chrono::duration_cast<std::chrono::seconds>(Clock::now().time_since_epoch()).count();
+}
+
 // Fallback lease-metering label when no wallet identity is loaded. With a
 // DevKeys identity present, the label IS the wallet pubkey (per-user
 // attribution) — the single-string change AI_BILLING_INTEGRATION.md §5 calls
@@ -201,7 +213,23 @@ WarmResult warm_with_pay(const std::string& baseUrl, const std::string& key,
         enabled = gPayEnabled;
         ctx = gPayCtx;
     }
-    if (!enabled) return r;   // no consent/identity — surfaces as FAILED
+    if (!enabled) {
+        // No own-wallet payment. When the server offers prepaid value, this
+        // 402 means the install has none left: stop asking (each try is a
+        // refusal) and let the GUI offer "Add value".
+        const auto j = nlohmann::json::parse(r.body, nullptr, /*allow_exceptions=*/false);
+        const nlohmann::json* packs = nullptr;
+        if (j.is_object()) {
+            if (j.contains("packs")) packs = &j["packs"];
+            else if (j.contains("detail") && j["detail"].is_object() && j["detail"].contains("packs")) packs = &j["detail"]["packs"];
+        }
+        if (packs && packs->is_object() && packs->value("available", false)) {
+            gNeedsValue = true;
+            std::lock_guard<std::mutex> lk(gMutex);
+            for (auto& [t, L] : gLeases) L.releaseRequested = true;
+        }
+        return r;   // otherwise: no consent/identity — surfaces as FAILED
+    }
 
     auto ch = X402Challenge::parse(r.body);
     if (!ch || !ch->valid()) {
@@ -292,6 +320,15 @@ void worker() {
             url = gUrl; key = gKey;
             shuttingDown = gShutdown.load();
             const auto now = Clock::now();
+            // Value mode: a held lease spends value every minute, so switch
+            // off after a quiet spell. (The own-wallet path has its own idle
+            // stop, at the moment the next window would be bought.)
+            if (!gPayEnabled && !gLeases.empty() && gToolsInFlight == 0 &&
+                steady_s() - gLastUseS > kValueIdleStopS) {
+                bool any = false;
+                for (auto& [t, L] : gLeases) if (!L.releaseRequested) { L.releaseRequested = true; any = true; }
+                if (any) gIdleStoppedNotice = true;
+            }
             for (auto& [t, L] : gLeases) {
                 if (shuttingDown || L.releaseRequested)
                     toRelease.emplace_back(t, L.leaseId);
@@ -349,6 +386,7 @@ void WarmLease::enable(const std::string& baseUrl, const std::string& apiKey,
         bool anyHeld = false;
         for (auto& [t, L] : gLeases) if (!L.releaseRequested) anyHeld = true;
         if (!anyHeld) {               // a fresh switch-on: restart the idle count
+            gLastUseS = steady_s();
             gWindowsBought = 0;
             gUsedSincePurchase = false;
             gIdleStop = false;
@@ -369,10 +407,11 @@ void WarmLease::enable(const std::string& baseUrl, const std::string& apiKey,
 }
 
 bool WarmLease::take_needs_funds() { return gNeedsFunds.exchange(false); }
+bool WarmLease::take_needs_value() { return gNeedsValue.exchange(false); }
 bool WarmLease::take_idle_stopped() { return gIdleStoppedNotice.exchange(false); }
 
-void WarmLease::note_tool_started()  { gUsedSincePurchase = true; ++gToolsInFlight; }
-void WarmLease::note_tool_finished() { gUsedSincePurchase = true; --gToolsInFlight; }
+void WarmLease::note_tool_started()  { gUsedSincePurchase = true; gLastUseS = steady_s(); ++gToolsInFlight; }
+void WarmLease::note_tool_finished() { gUsedSincePurchase = true; gLastUseS = steady_s(); --gToolsInFlight; }
 
 void WarmLease::renew_now() {
     {
@@ -483,6 +522,7 @@ float WarmLease::elapsed_s(const std::string&) { return 0.0f; }
 WarmLease::State WarmLease::combined_state() { return State::OFF; }
 bool WarmLease::any_enabled() { return false; }
 bool WarmLease::take_needs_funds() { return false; }
+bool WarmLease::take_needs_value() { return false; }
 bool WarmLease::take_idle_stopped() { return false; }
 void WarmLease::note_tool_started() {}
 void WarmLease::note_tool_finished() {}

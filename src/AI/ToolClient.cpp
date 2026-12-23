@@ -131,7 +131,7 @@ std::string message_for_http(const std::string& tool, long code,
                              const std::vector<uint8_t>& body) {
     switch (code) {
         case 401: return "The " + tool + " service did not accept this app's wallet signature.";
-        case 402: return "Paid AI time ran out and could not be renewed \xE2\x80\x94 check the wallet balance, then switch AI on again.";
+        case 402: return "Paid AI time ran out and could not be renewed. Add to it from the AI button, then switch AI on again.";
         case 413: return "Drawing is too large to send — reduce the selection size.";
         case 422: return "The " + tool + " request was malformed (internal bug).";
         case 500: return "The " + tool + " pipeline failed on this drawing — try a clearer input.";

@@ -8,6 +8,7 @@
 #include "AI/WarmPay.hpp"
 #include "AI/X402SelfTest.hpp"
 #include "AppKeyBackup.hpp"
+#include "AI/PacksClient.hpp"
 #include "C2PA/SharedStellarCli.hpp"
 #include "DevKeys.hpp"
 #include "Screens/FileSelectScreen.hpp"
@@ -864,6 +865,90 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
             f << report << (ok ? "PASS: all\n" : "FAIL: see above\n");
             f.close();
             return ok ? SDL_APP_SUCCESS : SDL_APP_FAILURE;
+        }
+    }
+
+    // Prepaid value client against a packs-enabled proxy (AI_BILLING_PACKS.md),
+    // headless. Orders, writes the first code to <payuri-file> for the test
+    // harness to pay (that file holds the payment reference: delete it after),
+    // waits for the payment, then checks a lease is granted on value alone.
+    //   --packs-probe <endpoint> <config-dir> <output-file> <payuri-file>
+    {
+        for (int i = 1; i + 4 < argc; ++i) {
+            if (std::string_view(argv[i]) != "--packs-probe") continue;
+            if (!SDL_Init(0)) return SDL_APP_FAILURE;
+            static std::string p_log;
+            Logger::get().add_log("INFO",       [&](const std::string& s){ p_log += "[INFO] "       + s + "\n"; });
+            Logger::get().add_log("USERINFO",   [&](const std::string& s){ p_log += "[USERINFO] "   + s + "\n"; });
+            Logger::get().add_log("WORLDFATAL", [&](const std::string& s){ p_log += "[WORLDFATAL] " + s + "\n"; });
+            const std::string endpoint = argv[i + 1];
+            const std::filesystem::path cfg(std::u8string_view(reinterpret_cast<char8_t*>(argv[i + 2])));
+            const std::filesystem::path outFile(std::u8string_view(reinterpret_cast<char8_t*>(argv[i + 3])));
+            const std::filesystem::path uriFile(std::u8string_view(reinterpret_cast<char8_t*>(argv[i + 4])));
+            std::error_code ec;
+            std::filesystem::create_directories(cfg, ec);
+            std::ofstream f(outFile, std::ios::binary | std::ios::trunc);
+            auto done = [&](bool ok) { f << (ok ? "PASS: all\n" : "FAIL: see above\n") << p_log; f.close(); AI::WarmLease::cleanup(); return ok ? SDL_APP_SUCCESS : SDL_APP_FAILURE; };
+            auto nap = [](int ms) { SDL_Delay(static_cast<Uint32>(ms)); };
+            DevKeys dk;
+            dk.ensure_app_keypair(cfg);
+            dk.load(cfg);
+            if (!dk.is_loaded()) { f << "FAIL: no identity in " << cfg.string() << "\n"; return done(false); }
+            AI::RequestSigner::init(dk.app_seed_bytes(), dk.app_pubkey());
+            f << "identity=" << dk.app_pubkey() << "\n";
+            using PC = AI::PacksClient;
+            using WL = AI::WarmLease;
+
+            // 1. With no value, a lease is refused and the client asks for value.
+            WL::init();
+            WL::clear_billing();
+            PC::refresh_balance(endpoint, "");
+            nap(2500);
+            const bool hadValue = [&] { const auto s = PC::snapshot(); char* e = nullptr; return s.balanceKnown && std::strtod(s.balance.c_str(), &e) > 0; }();
+            f << "balance before: " << PC::balance_line(PC::snapshot()) << "\n";
+            if (!hadValue) {
+                WL::enable(endpoint, "", "reangle");
+                bool asked = false;
+                for (int t = 0; t < 40 && !asked; ++t) { nap(250); asked = WL::take_needs_value(); }
+                f << (asked ? "PASS" : "FAIL") << ": no value -> the client is told to add value\n";
+                if (!asked) return done(false);
+                nap(1500);
+            }
+
+            // 2. Order.
+            PC::request_order(endpoint, "");
+            PC::Snapshot s;
+            for (int t = 0; t < 80; ++t) { nap(250); s = PC::snapshot(); if (!s.orderLoading) break; }
+            if (s.amounts.empty()) { f << "FAIL: order: " << (s.error.empty() ? "no amounts" : s.error) << "\n"; return done(false); }
+            f << "PASS: order with " << s.amounts.size() << " amounts:";
+            for (const auto& a : s.amounts) f << " " << PC::dollars(a.amount);
+            f << "; code starts " << s.amounts[0].payUri.substr(0, s.amounts[0].payUri.find('?')) << "\n";
+            f.flush();
+            { std::ofstream u(uriFile, std::ios::binary | std::ios::trunc); u << s.amounts[0].payUri; }
+
+            // 3. Wait for the payment (the harness pays the code in the file).
+            bool paid = false;
+            for (int t = 0; t < 80 && !paid; ++t) { PC::poll_order(endpoint, ""); nap(3000); paid = PC::snapshot().paid; }
+            f << (paid ? "PASS" : "FAIL") << ": payment seen by the poll\n";
+            if (!paid) return done(false);
+            PC::refresh_balance(endpoint, "");
+            nap(2500);
+            s = PC::snapshot();
+            f << "balance after: " << PC::balance_line(s) << "\n";
+
+            // 4. A lease is now granted on value alone.
+            WL::enable(endpoint, "", "reangle");
+            bool granted = false;
+            for (int t = 0; t < 60 && !granted; ++t) {
+                nap(250);
+                const auto st = WL::state("reangle");
+                granted = st == WL::State::WARM || (st == WL::State::WARMING && t > 12 && !WL::take_needs_value());
+                if (st == WL::State::WARM) break;
+            }
+            f << (granted ? "PASS" : "FAIL") << ": lease granted on value (state " << static_cast<int>(WL::state("reangle")) << ")\n";
+            WL::disable_all();
+            nap(1500);
+            return done(granted);
         }
     }
 

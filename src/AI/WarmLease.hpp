@@ -72,6 +72,8 @@ public:
     // Retrying cannot fix that, so the UI releases the leases and sends the
     // artist to fund the wallet. take_ clears the flag as it reads it.
     static bool  take_needs_funds();
+    // Prepaid value ran out (or was never added): offer "Add value". One-shot.
+    static bool  take_needs_value();
 
     // --- tool activity (called by ToolClient, any thread) -----------------
     // A tool request started / ended. Used for the idle stop below, and never

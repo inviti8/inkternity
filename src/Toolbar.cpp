@@ -13,6 +13,8 @@
 #include "AI/ReangleFlow.hpp"                 // AI reangle: capture selection → 3D proxy
 #include "AI/MeshFlow.hpp"                     // AI mesh reference: sketch → untextured 3D
 #include "AI/WarmLease.hpp"                    // AI inference warm-lease (header toggle)
+#include "AI/PacksClient.hpp"                  // prepaid value for the AI tools
+#include "C2PA/QrCodeRender.hpp"
 #include "C2PA/SharedStellarCli.hpp"           // shared stellar CLI for the 402 pay path
 #include "C2PA/StellarCli.hpp"
 #include "Diagnostics/RenderStats.hpp"
@@ -1121,6 +1123,16 @@ void Toolbar::top_toolbar() {
                             });
                             // The wallet that pays for AI: balance at a glance,
                             // click for the address, QR code and funding steps.
+                            if (!main.conf.advancedEnabled) {
+                                // Value at a glance; click to add more.
+                                const AI::PacksClient::Snapshot ps = AI::PacksClient::snapshot();
+                                if (ps.balanceKnown && !ps.unavailable)
+                                    text_button(gui, "ai value button", AI::PacksClient::dollars(ps.balance), {
+                                        .drawType = SelectableButton::DrawType::TRANSPARENT_ALL,
+                                        .isSelected = addValueOpen,
+                                        .onClick = [this] { open_add_value_popup(); }
+                                    });
+                            }
                             if (main.conf.advancedEnabled && main.devKeys.is_loaded()) {
                                 const std::string usdc = aiWallet.usdc_label();
                                 text_button(gui, "ai wallet button", usdc.empty() ? std::string("Wallet") : usdc, {
@@ -1964,10 +1976,15 @@ void Toolbar::on_ai_inference_toggle() {
         return;
     }
     if (!main.conf.advancedEnabled) {
-        // No crypto wording for an artist who has not opted in. Until paying
-        // with the HEAVYMETA app exists (AI_BILLING_PACKS.md), the only way to
-        // pay is the app's own wallet, which lives behind Advanced: the card
-        // says so and offers nothing else.
+        // The default way to pay: value added with the HEAVYMETA app
+        // (AI_BILLING_PACKS.md). No crypto wording on this path. The first
+        // switch-on in a session shows the card, which says value is spent
+        // automatically while AI is on.
+        AI::PacksClient::refresh_balance(endpoint, key);
+        if (aiValueConsented && !AI::PacksClient::snapshot().unavailable) {
+            enable_ai_value(endpoint, key);
+            return;
+        }
         aiConsentPopoverOpen = true;
         gui.set_to_layout();
         return;
@@ -2024,10 +2041,187 @@ void Toolbar::enable_ai_inference(const std::string& endpoint, const std::string
         "Warming AI inference\xE2\x80\xA6 both tools unlock once it reads \"ready\".");
 }
 
+void Toolbar::enable_ai_value(const std::string& endpoint, const std::string& apiKey) {
+    using WL = AI::WarmLease;
+    WL::clear_billing();   // no own-wallet payment on this path: the server spends value
+    WL::enable(endpoint, apiKey, "reangle");
+    WL::enable(endpoint, apiKey, "mesh");
+    Logger::get().log("USERINFO",
+        "Warming AI\xE2\x80\xA6 both tools unlock once it reads \"ready\".");
+}
+
+void Toolbar::open_add_value_popup() {
+    std::string key, endpoint;
+    if (!AI::ReangleFlow::resolve_config(main.conf, key, endpoint)) return;
+    addValueOpen = true;
+    addValuePick = -1;
+    addValueQr.reset();
+    addValueQrFor.clear();
+    addValueDone.clear();
+    aiConsentPopoverOpen = false;
+    AI::PacksClient::request_order(endpoint, key);
+    main.g.gui.set_to_layout();
+}
+
+void Toolbar::add_value_popup() {
+    if (!addValueOpen) return;
+    using namespace GUIStuff;
+    using namespace GUIStuff::ElementHelpers;
+    auto& gui = main.g.gui;
+    auto& io = gui.io;
+    const AI::PacksClient::Snapshot s = AI::PacksClient::snapshot();
+
+    std::string key, endpoint;
+    AI::ReangleFlow::resolve_config(main.conf, key, endpoint);
+
+    // A payment landed: say so, and switch AI on if that is what was waiting.
+    if (s.paid && addValueDone.empty()) {
+        addValueDone = "Added. You now have " + AI::PacksClient::dollars(s.balance) + " value.";
+        addValuePick = -1;
+        addValueQr.reset();
+        AI::PacksClient::refresh_balance(endpoint, key);
+        if (aiEnableAfterValue) {
+            aiEnableAfterValue = false;
+            aiValueConsented = true;
+            enable_ai_value(endpoint, key);
+        }
+    }
+    // While a code is on screen, ask every few seconds whether it was paid.
+    if (addValuePick >= 0 && !s.paid) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now - addValuePolledAt > std::chrono::seconds(3)) {
+            addValuePolledAt = now;
+            AI::PacksClient::poll_order(endpoint, key);
+        }
+    }
+    if (addValuePick >= 0 && addValuePick < static_cast<int>(s.amounts.size())) {
+        const std::string& uri = s.amounts[addValuePick].payUri;
+        if (addValueQrFor != uri) {            // drawn exactly as the server gave it
+            addValueQr = C2PA::render_qr_image(uri, 360);
+            addValueQrFor = uri;
+        }
+    }
+
+    gui.set_z_index(gui.get_z_index() + 100, [&] {
+        CLAY_AUTO_ID({
+            .layout = {
+                .sizing = {.width = CLAY_SIZING_FIT(420), .height = CLAY_SIZING_FIT(0)},
+                .padding = CLAY_PADDING_ALL(io.theme->padding1),
+                .childGap = io.theme->childGap1,
+                .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_TOP },
+                .layoutDirection = CLAY_TOP_TO_BOTTOM,
+            },
+            .backgroundColor = convert_vec4<Clay_Color>(io.theme->backColor1),
+            .cornerRadius = CLAY_CORNER_RADIUS(io.theme->windowCorners1),
+            .floating = {
+                .zIndex = static_cast<int16_t>(gui.get_z_index()),
+                .attachPoints = { .element = CLAY_ATTACH_POINT_CENTER_CENTER, .parent = CLAY_ATTACH_POINT_CENTER_CENTER },
+                .attachTo = CLAY_ATTACH_TO_ROOT,
+            },
+        }) {
+            text_label_centered(gui, "Add value");
+            const std::string line = AI::PacksClient::balance_line(s);
+            if (!line.empty()) text_label_light(gui, "You have " + line + ".");
+
+            if (!addValueDone.empty()) {
+                text_label(gui, addValueDone);
+            }
+            else if (s.orderLoading) {
+                text_label(gui, "Getting ready\xE2\x80\xA6");
+            }
+            else if (!s.error.empty()) {
+                text_label(gui, s.error);
+                if (!s.unavailable)
+                    text_button(gui, "add value retry", "Try again", TextButtonOptions{
+                        .wide = true, .onClick = [this] { open_add_value_popup(); } });
+            }
+            else if (s.full) {
+                text_label(gui, "You already hold the most value this app can keep. Use some first.");
+            }
+            else if (addValuePick < 0) {
+                text_label(gui,
+                    "AI tools are paid by the minute from value you add here. "
+                    "Value is only used while AI is switched on. Choose an amount, "
+                    "then scan the code with your HEAVYMETA app.");
+                for (int i = 0; i < static_cast<int>(s.amounts.size()); ++i) {
+                    gui.new_id(i, [&] {
+                        text_button(gui, "add value amount", AI::PacksClient::dollars(s.amounts[i].amount), TextButtonOptions{
+                            .wide = true,
+                            .onClick = [this, i] { addValuePick = i; addValuePolledAt = {}; main.g.gui.set_to_layout(); }
+                        });
+                    });
+                }
+            }
+            else {
+                const std::string amt = addValuePick < static_cast<int>(s.amounts.size())
+                    ? AI::PacksClient::dollars(s.amounts[addValuePick].amount) : std::string();
+                text_label(gui, "Scan this with your HEAVYMETA app to add " + amt + " value.");
+                if (addValueQr) {
+                    const float side = static_cast<float>(addValueQr->width());
+                    CLAY_AUTO_ID({
+                        .layout = { .sizing = { .width = CLAY_SIZING_FIXED(side), .height = CLAY_SIZING_FIXED(side) } },
+                        .backgroundColor = convert_vec4<Clay_Color>(io.theme->backColor2),
+                    }) {
+                        gui.element<MemoryImageDisplay>("add value qr", MemoryImageDisplay::Data{ .img = addValueQr, .radius = 0.0f });
+                    }
+                }
+                text_label_light(gui, "Waiting for the payment\xE2\x80\xA6 this closes by itself when it arrives.");
+                text_label_light(gui, "The payment is publicly visible: anyone can see that a payment was made.");
+                text_button(gui, "add value back", "Choose another amount", TextButtonOptions{
+                    .wide = true, .onClick = [this] { addValuePick = -1; main.g.gui.set_to_layout(); } });
+            }
+            text_button(gui, "add value close", "Close", TextButtonOptions{
+                .wide = true,
+                .onClick = [this] {
+                    addValueOpen = false;
+                    addValuePick = -1;
+                    addValueQr.reset();
+                    addValueQrFor.clear();
+                    aiEnableAfterValue = false;
+                    AI::PacksClient::clear_order();
+                    main.g.gui.set_to_layout();
+                }
+            });
+        }
+    });
+}
+
 void Toolbar::ai_frame_update() {
     using WL = AI::WarmLease;
     auto& gui = main.g.gui;
     aiWallet.pump(main);
+
+    // Prepaid value (Advanced off): keep the balance fresh, react to running
+    // out, and keep the popup ticking (its answers arrive off the main thread).
+    if (!main.conf.advancedEnabled) {
+        std::string key, endpoint;
+        if (AI::ReangleFlow::resolve_config(main.conf, key, endpoint)) {
+            const auto now = std::chrono::steady_clock::now();
+            const auto every = WL::any_enabled() ? std::chrono::seconds(60) : std::chrono::minutes(10);
+            if (now - packsBalanceAt > every) {
+                packsBalanceAt = now;
+                AI::PacksClient::refresh_balance(endpoint, key);
+            }
+        }
+        if (WL::take_needs_value()) {
+            WL::disable_all();
+            Logger::get().log("USERINFO", "There is no value left for AI tools. Add value to carry on.");
+            aiEnableAfterValue = true;
+            open_add_value_popup();
+            aiEnableAfterValue = true;
+        }
+        const AI::PacksClient::Snapshot s = AI::PacksClient::snapshot();
+        if (s.balanceKnown && s.approxSeconds >= 0) {
+            const bool low = s.approxSeconds < 5 * 60;
+            if (low && !aiLowValueWarned && WL::any_enabled()) {
+                aiLowValueWarned = true;
+                Logger::get().log("USERINFO", "AI value is running low: about " +
+                    std::to_string(static_cast<int>(s.approxSeconds / 60)) + " minutes left.");
+            }
+            if (!low) aiLowValueWarned = false;
+        }
+        if (addValueOpen || aiConsentPopoverOpen) gui.set_to_layout();
+    }
 
     // Keep the balance on the wallet button current: once on entry, then
     // every minute while AI is on and spending (checked on layout passes).
@@ -2065,11 +2259,14 @@ void Toolbar::ai_frame_update() {
     }
 
     if (WL::take_idle_stopped())
-        Logger::get().log("USERINFO",
-            "AI switched off: a paid window passed with no AI request, so no more "
-            "time was bought. Switch AI on again when you need it.");
+        Logger::get().log("USERINFO", main.conf.advancedEnabled
+            ? "AI switched off: a paid window passed with no AI request, so no more "
+              "time was bought. Switch AI on again when you need it."
+            : "AI switched off after 15 minutes without an AI request, so it stops "
+              "using value. Switch AI on again when you need it.");
 
     aiWallet.render_fund_popup(main);
+    add_value_popup();
 }
 
 void Toolbar::ai_consent_popover(Element* triggerTile) {
@@ -2092,13 +2289,38 @@ void Toolbar::ai_consent_popover(Element* triggerTile) {
             }) {
                 using namespace GUIStuff::ElementHelpers;
                 if (!main.conf.advancedEnabled) {
+                    const AI::PacksClient::Snapshot ps = AI::PacksClient::snapshot();
                     text_label_centered(gui, "AI tools");
-                    text_label(gui,
-                        "AI tools are paid by the minute. An easy way to pay with the "
-                        "HEAVYMETA app is coming soon.");
-                    text_label_light(gui,
-                        "There is a way to pay today for advanced users: switch on "
-                        "Advanced in the settings on the start screen.");
+                    if (ps.unavailable) {
+                        text_label(gui,
+                            "AI tools are paid by the minute. An easy way to pay with the "
+                            "HEAVYMETA app is coming soon.");
+                        text_label_light(gui,
+                            "There is a way to pay today for advanced users: switch on "
+                            "Advanced in the settings on the start screen.");
+                    } else {
+                        text_label(gui,
+                            "AI tools are paid by the minute from value you add with your "
+                            "HEAVYMETA app. While AI is on, value is used automatically. "
+                            "AI switches itself off after 15 minutes without an AI request.");
+                        const std::string line = AI::PacksClient::balance_line(ps);
+                        text_label_light(gui, line.empty() ? std::string("Checking your value\xE2\x80\xA6") : "You have " + line + ".");
+                        text_button(gui, "ai value add", "Add value", TextButtonOptions{
+                            .wide = true,
+                            .onClick = [this] { open_add_value_popup(); }
+                        });
+                        text_button(gui, "ai value enable", "Switch AI on", TextButtonOptions{
+                            .wide = true,
+                            .onClick = [this, &gui] {
+                                aiValueConsented = true;
+                                aiConsentPopoverOpen = false;
+                                std::string key, endpoint;
+                                if (AI::ReangleFlow::resolve_config(main.conf, key, endpoint))
+                                    enable_ai_value(endpoint, key);
+                                gui.set_to_layout();
+                            }
+                        });
+                    }
                     text_button(gui, "ai consent close", "Close", TextButtonOptions{
                         .wide = true,
                         .onClick = [this, &gui] {
