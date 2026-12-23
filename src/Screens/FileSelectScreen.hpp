@@ -112,6 +112,21 @@ class FileSelectScreen : public Screen {
         // (I7 wallet panel, I10 walkthrough) attach below the toggle
         // when it's ON.
         void verifiable_publishing_section();
+        // Backup of this app to the HEAVYMETA phone app, and restore from it
+        // (../heavymeta/docs/APP-KEY-BACKUP.md; codec in AppKeyBackup). Shown
+        // without Advanced: it is the backup for artists who never see a
+        // recovery phrase, so its wording has no "key", "wallet" or "phrase".
+        void phone_backup_section();
+        struct PhoneBackup {
+            bool open = false;
+            int mode = 0;                 // 0 none, 1 back up, 2 restore
+            std::string code;             // typed from the phone's screen
+            std::string message;          // result or error of the last action
+            sk_sp<SkImage> qr;            // backup: the ciphertext to scan
+            std::string blob;             // restore: pasted from the phone's share
+            std::string pendingSecret;    // restore: decrypted, waiting for the confirmation
+            std::string pendingPub;
+        } phoneBackup;
         C2PA::WalletPanel c2paWalletPanel;
         // Lazy-constructed on first toggle-ON so the StellarCli PATH
         // probe + KeyStore init are paid only when the artist opts in.

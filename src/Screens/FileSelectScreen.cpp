@@ -28,6 +28,11 @@
 #include <map>
 #include <mutex>
 #include <SDL3/SDL_misc.h>
+#include <SDL3/SDL_clipboard.h>
+#include "../AppKeyBackup.hpp"
+#include "../AI/RequestSigner.hpp"
+#include "../C2PA/QrCodeRender.hpp"
+#include "../GUIStuff/Elements/MemoryImageDisplay.hpp"
 #include <SDL3/SDL_time.h>
 #include <SDL3/SDL_timer.h>
 
@@ -486,6 +491,8 @@ void FileSelectScreen::settings_view() {
         // "Stellar" deliberately doesn't appear in the toggle copy.
         // The wallet has its own section: AI tools use it too, so it must not
         // depend on verifiable publishing being switched on.
+        phone_backup_section();
+
         // Both are crypto surfaces: shown only with Advanced on.
         if (main.conf.advancedEnabled) {
             c2paWalletPanel.render(main);
@@ -651,6 +658,174 @@ void FileSelectScreen::restore_app_key_section() {
                 }
             });
         }
+    }
+}
+
+void FileSelectScreen::phone_backup_section() {
+    auto& gui = main.g.gui;
+    auto& io = gui.io;
+    auto& pb = phoneBackup;
+
+    CLAY_AUTO_ID({
+        .layout = {
+            .sizing = {.width = CLAY_SIZING_GROW(0), .height = CLAY_SIZING_FIT(0)},
+            .padding = CLAY_PADDING_ALL(io.theme->padding1),
+            .childGap = io.theme->childGap1,
+            .childAlignment = { .x = CLAY_ALIGN_X_LEFT, .y = CLAY_ALIGN_Y_TOP },
+            .layoutDirection = CLAY_TOP_TO_BOTTOM,
+        },
+    }) {
+        text_button(gui, "toggle phone backup section",
+            pb.open ? "[-] Back up with the HEAVYMETA app" : "[+] Back up with the HEAVYMETA app", {
+            .wide = true,
+            .onClick = [this] { phoneBackup.open = !phoneBackup.open; }
+        });
+        // The body is a lambda so its early returns leave the lambda, not the
+        // CLAY block above (returning out of that would skip closing it).
+        auto body = [&] {
+        auto reset = [this](int mode) {
+            auto& p = phoneBackup;
+            p.mode = mode;
+            p.code.clear();
+            p.message.clear();
+            p.qr.reset();
+            p.blob.clear();
+            p.pendingSecret.clear();
+            p.pendingPub.clear();
+        };
+
+        if (!main.devKeys.is_loaded()) {
+            text_label(gui, "This app's identity is not available, so there is nothing to back up.");
+            return;
+        }
+
+        text_label(gui,
+            "Your HEAVYMETA app can keep a copy of this app's identity. If you "
+            "reinstall Inkternity or move to a new computer, it gives you back "
+            "the same app, with anything you paid for.");
+
+        if (pb.mode == 0) {
+            text_button(gui, "phone backup start", "Back up this app to your HEAVYMETA app", {
+                .wide = true, .onClick = [reset] { reset(1); }
+            });
+            text_button(gui, "phone restore start", "Restore from HEAVYMETA app", {
+                .wide = true, .onClick = [reset] { reset(2); }
+            });
+            if (!pb.message.empty()) text_label(gui, pb.message.c_str());
+            return;
+        }
+
+        if (pb.mode == 1) {
+            if (!pb.qr) {
+                text_label(gui,
+                    "1. On your phone, open the HEAVYMETA app and choose \"Back up an app\". It shows a code.\n"
+                    "2. Type that code here.");
+                input_text_field(gui, "phone backup code", "Code from the phone (XXXX-XXXX-XXXX)", &pb.code);
+                text_button(gui, "phone backup make", "Show the picture to scan", {
+                    .wide = true,
+                    .onClick = [this] {
+                        auto& p = phoneBackup;
+                        AppKeyBackup::Payload pl;
+                        pl.pub = main.devKeys.app_pubkey();
+                        pl.secret = main.devKeys.app_mnemonic().empty() ? main.devKeys.app_secret()
+                                                                        : main.devKeys.app_mnemonic();
+                        std::string err;
+                        const std::string qrText = AppKeyBackup::seal_backup(pl, p.code, err);
+                        pl.secret.clear();
+                        if (qrText.empty()) { p.message = err; return; }
+                        p.qr = C2PA::render_qr_image(qrText, 440);
+                        p.message = p.qr ? std::string() : std::string("Could not draw the picture to scan.");
+                    }
+                });
+            } else {
+                text_label(gui,
+                    "3. Scan this with the HEAVYMETA app. It is locked with the code "
+                    "on your phone, so it is safe for it to be on this screen.");
+                const float side = static_cast<float>(pb.qr->width());
+                CLAY_AUTO_ID({
+                    .layout = { .sizing = { .width = CLAY_SIZING_FIXED(side), .height = CLAY_SIZING_FIXED(side) } },
+                    .backgroundColor = convert_vec4<Clay_Color>(io.theme->backColor2),
+                }) {
+                    gui.element<MemoryImageDisplay>("phone backup qr",
+                        MemoryImageDisplay::Data{ .img = pb.qr, .radius = 0.0f });
+                }
+                text_label_light(gui, "The phone says when it has the backup. Then you can close this.");
+            }
+            if (!pb.message.empty()) text_label(gui, pb.message.c_str());
+            text_button(gui, "phone backup done", pb.qr ? "Done" : "Cancel", {
+                .wide = true, .onClick = [reset] { reset(0); }
+            });
+            return;
+        }
+
+        // Restore.
+        if (pb.pendingSecret.empty()) {
+            text_label(gui,
+                "1. On your phone, open the HEAVYMETA app, pick this app and choose \"Send to my computer\". "
+                "Email the backup to yourself. The phone also shows a code: keep it on screen.\n"
+                "2. On this computer, open that email, copy the whole backup text, and press the button below.\n"
+                "3. Type the code from the phone.");
+            text_button(gui, "phone restore paste",
+                pb.blob.empty() ? "Paste the backup" : "Backup pasted. Paste again", {
+                .wide = true,
+                .onClick = [this] {
+                    char* clip = SDL_GetClipboardText();
+                    phoneBackup.blob = clip ? clip : "";
+                    if (clip) SDL_free(clip);
+                    phoneBackup.message = phoneBackup.blob.empty() ? "Nothing is copied yet. Copy the backup text from the email first." : "";
+                }
+            });
+            input_text_field(gui, "phone restore code", "Code from the phone (XXXX-XXXX-XXXX)", &pb.code);
+            text_button(gui, "phone restore open", "Open the backup", {
+                .wide = true,
+                .onClick = [this] {
+                    auto& p = phoneBackup;
+                    if (p.blob.empty()) { p.message = "Paste the backup first."; return; }
+                    AppKeyBackup::Payload pl;
+                    std::string err;
+                    if (!AppKeyBackup::open_backup(p.blob, p.code, pl, err)) { p.message = err; return; }
+                    if (pl.pub == main.devKeys.app_pubkey()) {
+                        p.message = "This computer already is that app. Nothing to restore.";
+                        p.blob.clear();
+                        return;
+                    }
+                    p.pendingSecret = pl.secret;
+                    p.pendingPub = pl.pub;
+                    p.message.clear();
+                }
+            });
+        } else {
+            text_label(gui,
+                "The backup opened. Restoring replaces this app's identity with the "
+                "one from your phone. Links to canvases you are sharing from this "
+                "computer now will stop working until you share them again.");
+            text_button(gui, "phone restore confirm", "Yes, restore from my phone", {
+                .wide = true,
+                .onClick = [this] {
+                    auto& p = phoneBackup;
+                    const bool ok = main.devKeys.restore_from_input(p.pendingSecret, main.conf.configPath)
+                                    && main.devKeys.app_pubkey() == p.pendingPub;
+                    p.pendingSecret.clear();
+                    p.pendingPub.clear();
+                    p.blob.clear();
+                    p.code.clear();
+                    if (ok) {
+                        // Requests to the AI service are signed with this identity.
+                        AI::RequestSigner::init(main.devKeys.app_seed_bytes(), main.devKeys.app_pubkey());
+                        p.mode = 0;
+                        p.message = "Restored. This is the same app as before.";
+                    } else {
+                        p.message = "The restore did not work. Nothing was changed.";
+                    }
+                }
+            });
+        }
+        if (!pb.message.empty()) text_label(gui, pb.message.c_str());
+        text_button(gui, "phone restore cancel", "Cancel", {
+            .wide = true, .onClick = [reset] { reset(0); }
+        });
+        };
+        if (pb.open) body();
     }
 }
 
