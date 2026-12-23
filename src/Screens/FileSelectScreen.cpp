@@ -753,7 +753,7 @@ void FileSelectScreen::phone_backup_section() {
                         if (qrText.empty()) { p.message = err; return; }
                         // The backup is a dense code (about 97 modules). If phones
                         // struggle to scan it, raise this: it sets the pixels per module.
-                        constexpr int kBackupQrPx = 640;   // 6 px per module for a 97-module code, plus the quiet zone
+                        constexpr int kBackupQrPx = 320;   // 3 px per module for a 97-module code plus the quiet zone; 640 scanned first time but filled the screen
                         p.qr = C2PA::render_qr_image(qrText, kBackupQrPx);
                         p.message = p.qr ? std::string() : std::string("Could not draw the picture to scan.");
                     }
