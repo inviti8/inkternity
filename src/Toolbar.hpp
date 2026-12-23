@@ -288,6 +288,7 @@ class Toolbar {
         std::chrono::steady_clock::time_point aiBalanceCheckedAt{};
         // Enabling AI is waiting on the one-time stellar CLI download.
         bool aiAwaitingCli = false;
+        std::chrono::steady_clock::time_point aiTickAt{};   // see Toolbar::update
         bool aiValueConsented = false;       // first-use confirmation for spending value
         bool aiEnableAfterValue = false;     // switch AI on once a payment lands
         bool aiLowValueWarned = false;

@@ -225,6 +225,19 @@ void Toolbar::color_selector_right(Element* button, Vector4f* color, const Color
 
 void Toolbar::update() {
     run_pending_file_pick();
+#ifndef __EMSCRIPTEN__
+    // The AI state (leases, payments, the Add value popup) changes on other
+    // threads and is only read during a layout pass, and a layout pass cannot
+    // ask for the next one (the flag is cleared when it ends). Without this
+    // the popup waited for a mouse move to notice a payment.
+    if (addValueOpen || aiConsentPopoverOpen || aiAwaitingCli || AI::WarmLease::any_enabled()) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now - aiTickAt > std::chrono::milliseconds(250)) {
+            aiTickAt = now;
+            main.g.gui.set_to_layout();
+        }
+    }
+#endif
     std::erase_if(main.logMessages, [&](auto& logM) {
         logM.time.update_time_since();
         if(logM.time > UserLogMessage::FADE_START_TIME) {

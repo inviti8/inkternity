@@ -138,11 +138,14 @@ void PacksClient::poll_order(const std::string& endpoint, const std::string& api
     std::thread([endpoint, apiKey] {
         const Reply r = call(endpoint, apiKey, "GET", "/packs/order");
         const auto j = (r.sent && r.http == 200) ? nlohmann::json::parse(r.body, nullptr, false) : nlohmann::json();
-        if (j.is_object())
+        if (j.is_object()) {
+            const bool paid = j.value("paid", false);
+            Logger::get().cross_platform_println(std::string("[packs] poll: paid=") + (paid ? "true" : "false"));
             change([&](Snapshot& s) {
                 take_balance(s, j);
-                if (j.value("paid", false)) s.paid = true;
+                if (paid) s.paid = true;
             });
+        }
         gPollBusy = false;
     }).detach();
 }
